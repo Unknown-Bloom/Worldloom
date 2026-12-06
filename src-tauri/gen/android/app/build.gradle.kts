@@ -1,3 +1,5 @@
+@file:Suppress("DEPRECATION") // Tauri 模板仍用旧 DSL，android { } 的弃用提示改不了
+
 import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
