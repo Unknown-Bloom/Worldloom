@@ -261,7 +261,7 @@ impl LlmProvider for OpenAiProvider {
                 }
                 Err(TransportError::Io(e)) => {
                     tracing::warn!(error = %e, "llm transport io error");
-                    return Err(LlmError::Io);
+                    return Err(LlmError::Io(e.to_string()));
                 }
             }
         }

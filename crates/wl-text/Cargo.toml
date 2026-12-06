@@ -6,7 +6,4 @@ license.workspace = true
 description = "织界文本层：CJK bigram、BM25、图扩展、上下文打包、文风统计、L0 lint"
 
 [dependencies]
-serde.workspace = true
-serde_json.workspace = true
-thiserror.workspace = true
 regex.workspace = true

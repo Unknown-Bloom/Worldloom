@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import type { Hook, Issue, Settings, StyleMetrics, WorldDetail } from '../lib/types';
-  import { invoke } from '../lib/bridge';
+  import { invoke, errorText } from '../lib/bridge';
   import { rememberWorld } from '../lib/session.svelte';
   import { toast } from '../lib/toast.svelte';
   import { fmtNum } from '../lib/labels';
@@ -82,7 +82,7 @@
       style = styleMetrics;
       hookThreshold = settings.audit.hookOverdueThreshold;
     } catch (error) {
-      toast(`问题清单打不开：${(error as Error).message}`, 'error');
+      toast(`问题清单打不开：${errorText(error)}`, 'error');
     } finally {
       loading = false;
     }
@@ -100,7 +100,7 @@
             : '已交给 Writer 重写，本章将重新对齐';
       toast(message);
     } catch (error) {
-      toast(`操作失败：${(error as Error).message}`, 'error');
+      toast(`操作失败：${errorText(error)}`, 'error');
     }
   }
 
@@ -121,7 +121,7 @@
       }, 1800);
     } catch (error) {
       scanning = false;
-      toast(`体检未能开始：${(error as Error).message}`, 'error');
+      toast(`体检未能开始：${errorText(error)}`, 'error');
     }
   }
 </script>

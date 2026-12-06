@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { EntryMode, World } from '../lib/types';
-  import { invoke } from '../lib/bridge';
+  import { invoke, errorText } from '../lib/bridge';
   import { navigate } from '../lib/router.svelte';
   import { rememberWorld } from '../lib/session.svelte';
   import { toast } from '../lib/toast.svelte';
@@ -39,7 +39,7 @@
     try {
       worlds = await invoke<World[]>('world_list');
     } catch (error) {
-      toast(`书架没能展开：${(error as Error).message}`, 'error');
+      toast(`书架没能展开：${errorText(error)}`, 'error');
     } finally {
       loading = false;
     }
@@ -73,7 +73,7 @@
       toast(mode === 'import' ? '世界已备好，接下来读懂你的稿子' : `「${world.title}」起了第一根线头`);
       navigate(mode === 'import' ? `/import/${world.id}` : `/world/${world.id}`);
     } catch (error) {
-      toast(`创建失败：${(error as Error).message}`, 'error');
+      toast(`创建失败：${errorText(error)}`, 'error');
     } finally {
       creating = false;
     }

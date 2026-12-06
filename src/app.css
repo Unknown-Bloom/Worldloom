@@ -113,7 +113,8 @@ svg {
   width: 100%;
   max-width: var(--maxw);
   margin: 0 auto;
-  padding: 0 20px;
+  /* 用长写：简写会把 .page 的底部留白一并清零，窄屏规则又会覆盖回来。 */
+  padding-inline: 20px;
 }
 
 .page {
@@ -944,7 +945,7 @@ svg {
 
 @media (max-width: 360px) {
   .wrap {
-    padding: 0 16px;
+    padding-inline: 16px;
   }
   .brand {
     font-size: 28px;

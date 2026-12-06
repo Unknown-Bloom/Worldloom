@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Autonomy, Chapter, ChapterMeta } from '../lib/types';
-  import { invoke } from '../lib/bridge';
+  import { invoke, errorText } from '../lib/bridge';
   import { navigate } from '../lib/router.svelte';
   import { rememberWorld } from '../lib/session.svelte';
   import { toast } from '../lib/toast.svelte';
@@ -130,7 +130,7 @@
       draft = loaded.bodyMd;
       if (loaded.status === 'generating') startStream(loaded.bodyMd);
     } catch (error) {
-      toast(`这一章翻不开：${(error as Error).message}`, 'error');
+      toast(`这一章翻不开：${errorText(error)}`, 'error');
       missing = true;
     } finally {
       loading = false;
@@ -164,7 +164,7 @@
       if (flashTimer) clearTimeout(flashTimer);
       flashTimer = setTimeout(() => (savedFlash = false), 3600);
     } catch (error) {
-      toast(`保存失败：${(error as Error).message}`, 'error');
+      toast(`保存失败：${errorText(error)}`, 'error');
     } finally {
       saving = false;
     }
@@ -183,7 +183,7 @@
       toast(`已开织新一章 · 任务 ${result.jobId.slice(-4)}`);
       navigate(`/console/${worldId}`);
     } catch (error) {
-      toast(`没能开织：${(error as Error).message}`, 'error');
+      toast(`没能开织：${errorText(error)}`, 'error');
     } finally {
       starting = false;
     }

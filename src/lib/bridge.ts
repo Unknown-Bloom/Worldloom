@@ -8,6 +8,32 @@ export const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in
 
 export type UnlistenFn = () => void;
 
+/**
+ * 把 invoke 抛出的东西变成一句话。
+ *
+ * Tauri 拒绝的值有两种：命令返回的 AppError 对象 `{code, message, detail}`，
+ * 以及参数校验失败时的字符串。直接 `(e as Error).message` 在字符串上会得到
+ * undefined，日志里就只剩「保存失败：undefined」。
+ */
+export function errorText(error: unknown): string {
+  if (typeof error === 'string') return error.trim() || '未知错误';
+  if (error instanceof Error) return error.message;
+  if (error && typeof error === 'object') {
+    const e = error as { message?: unknown; detail?: unknown };
+    const message = typeof e.message === 'string' ? e.message : '';
+    const detail = typeof e.detail === 'string' ? e.detail : '';
+    if (message && detail) return `${message}：${detail}`;
+    const text = message || detail;
+    if (text) return text;
+    try {
+      return JSON.stringify(error);
+    } catch {
+      return '未知错误';
+    }
+  }
+  return String(error ?? '未知错误');
+}
+
 export async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (isTauri) {
     const core = await import('@tauri-apps/api/core');

@@ -42,9 +42,9 @@ pub enum LlmError {
         /// 最后一次模型输出（截断）。
         last: String,
     },
-    /// 底层 IO / 传输错误。
-    #[error("io error")]
-    Io,
+    /// 底层 IO / 传输错误。带上原始信息，否则界面只能显示一句 `io error`。
+    #[error("网络请求失败：{0}")]
+    Io(String),
     /// 任务被取消。
     #[error("cancelled")]
     Cancelled,

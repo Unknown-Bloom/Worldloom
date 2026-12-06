@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { Autonomy, ProviderKind, Settings } from '../lib/types';
-  import { invoke, isTauri } from '../lib/bridge';
+  import { invoke, isTauri, errorText } from '../lib/bridge';
   import { toast } from '../lib/toast.svelte';
   import TopBar from '../lib/components/TopBar.svelte';
   import Icon from '../lib/components/Icon.svelte';
@@ -43,7 +43,7 @@
       settings = await invoke<Settings>('settings_get');
       snapshot = JSON.stringify(settings);
     } catch (error) {
-      toast(`设置读取失败：${(error as Error).message}`, 'error');
+      toast(`设置读取失败：${errorText(error)}`, 'error');
     } finally {
       loading = false;
     }
@@ -74,7 +74,7 @@
       snapshot = JSON.stringify(settings);
       toast('设置已保存 · 下次生成即生效');
     } catch (error) {
-      toast(`保存失败：${(error as Error).message}`, 'error');
+      toast(`保存失败：${errorText(error)}`, 'error');
     } finally {
       saving = false;
     }
@@ -83,13 +83,25 @@
   async function testConnection(): Promise<void> {
     if (!settings || testing) return;
     testing = true;
-    await new Promise((resolve) => setTimeout(resolve, 1100));
-    testing = false;
-    toast(
-      settings.provider.provider === 'mock'
-        ? '内置演示已就绪 · 无需网络'
-        : `连接成功 · ${settings.provider.model} · 312ms`,
-    );
+    try {
+      if (!isTauri) {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        toast(settings.provider.provider === 'mock' ? '内置演示已就绪 · 无需网络' : '演示模式不发起真实请求');
+        return;
+      }
+      // 带上界面上当前的值：刚填的 key 还没保存，测试应该测它而不是库里那份。
+      const result = await invoke<{
+        ok: boolean;
+        provider: string;
+        model: string;
+        latencyMs: number;
+      }>('provider_test', { settings });
+      toast(`连接成功 · ${result.provider} · ${result.model} · ${result.latencyMs}ms`);
+    } catch (error) {
+      toast(errorText(error), 'error');
+    } finally {
+      testing = false;
+    }
   }
 
   function clearAll(): void {

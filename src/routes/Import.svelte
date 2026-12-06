@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import type { ImportPreview, ImportReport, JobProgressPayload } from '../lib/types';
-  import { invoke, listen, type UnlistenFn } from '../lib/bridge';
+  import { invoke, listen, type UnlistenFn, errorText } from '../lib/bridge';
   import { navigate } from '../lib/router.svelte';
   import { rememberWorld } from '../lib/session.svelte';
   import { toast } from '../lib/toast.svelte';
@@ -67,7 +67,7 @@
       excluded = new Set();
       toast(`已识别 ${result.format} · ${result.encoding} · ${fmtWords(result.wordCount)}`);
     } catch (error) {
-      toast(`读不动这个文件：${(error as Error).message}`, 'error');
+      toast(`读不动这个文件：${errorText(error)}`, 'error');
     } finally {
       previewLoading = false;
     }
@@ -105,7 +105,7 @@
       preview = result;
       toast('已按新规则重新切分');
     } catch (error) {
-      toast(`切分失败：${(error as Error).message}`, 'error');
+      toast(`切分失败：${errorText(error)}`, 'error');
     } finally {
       previewLoading = false;
     }
@@ -157,7 +157,7 @@
       jobId = result.jobId;
     } catch (error) {
       running = false;
-      toast(`导入未能开始：${(error as Error).message}`, 'error');
+      toast(`导入未能开始：${errorText(error)}`, 'error');
     }
   }
 

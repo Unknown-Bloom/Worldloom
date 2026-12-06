@@ -15,7 +15,7 @@
     Settings,
     WorldDetail
   } from '../lib/types';
-  import { invoke } from '../lib/bridge';
+  import { invoke, errorText } from '../lib/bridge';
   import { navigate } from '../lib/router.svelte';
   import { rememberWorld } from '../lib/session.svelte';
   import { toast } from '../lib/toast.svelte';
@@ -106,7 +106,7 @@
       relationCenter =
         entityList.find((entity) => entity.kind === 'character')?.id ?? entityList[0]?.id ?? '';
     } catch (error) {
-      failed = (error as Error).message;
+      failed = errorText(error);
       toast(`世界读不出来：${failed}`, 'error');
     } finally {
       loading = false;

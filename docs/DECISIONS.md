@@ -116,3 +116,24 @@ Judge 生成的 id 是 `iss_{seq}_{code}`，逐章自增，跨章必撞。
 
 `generate` 与 `import` 两条任务链都会 `emit("job://error")`，前端 `Console`/`Import`
 均已监听：否则模型报错时进度条停在半途，用户只会以为"它还在写"。
+
+### A9 · 设置保存收的是补丁，不是整份设置
+
+前端与演示层一直按 `patch` 传（控制台只传 `generation.autonomy`），后端却要求整份
+`Settings`，于是保存报"缺少字段"，而 Tauri 对参数错误返回的是字符串，
+`(e as Error).message` 得到 `undefined`，界面就显示"保存失败：undefined"。
+
+改为后端接收 JSON 补丁、递归合并后反序列化；界面上只改一个开关不必先读整份配置。
+错误文案统一走 `errorText()`，字符串、`AppError` 对象、`Error` 都能落到一句话。
+
+### A10 · 底部留白不能用 padding 简写
+
+窄屏媒体查询里 `.wrap { padding: 0 16px }` 会在 `.page` 之后重置 `padding-bottom`，
+360dp 宽的手机上 88px 底部留白直接归零，保存按钮正好压在底部导航下面。
+改为 `padding-inline`，并给 `.page` 的留白补一条说明：简写会覆盖别的方向。
+
+### A11 · "io error" 不算错误信息
+
+`LlmError::Io` 原本是不带载荷的单元变体，连接被拒、DNS 失败、证书错误全都显示成
+"io error"，用户和开发者都无从下手。改为 `Io(String)` 携带底层信息，
+界面现在能显示 `网络请求失败：error sending request for url (http://127.0.0.1:11434/...)`。

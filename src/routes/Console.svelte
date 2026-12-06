@@ -11,7 +11,7 @@
     Settings,
     WorldDetail
   } from '../lib/types';
-  import { invoke, listen, type UnlistenFn } from '../lib/bridge';
+  import { invoke, listen, type UnlistenFn, errorText } from '../lib/bridge';
   import { navigate } from '../lib/router.svelte';
   import { rememberWorld } from '../lib/session.svelte';
   import { toast } from '../lib/toast.svelte';
@@ -172,7 +172,7 @@
       autonomy = settings.generation.autonomy;
     } catch (error) {
       failed = true;
-      toast(`控制台未接通：${(error as Error).message}`, 'error');
+      toast(`控制台未接通：${errorText(error)}`, 'error');
     } finally {
       loading = false;
     }
@@ -214,7 +214,7 @@
     } catch (error) {
       running = false;
       stageText = '启动失败';
-      toast(`没能启动：${(error as Error).message}`, 'error');
+      toast(`没能启动：${errorText(error)}`, 'error');
     }
   }
 
@@ -226,7 +226,7 @@
       paused = true;
       stageText = '已暂停 · 可再次开始';
     } catch (error) {
-      toast(`暂停失败：${(error as Error).message}`, 'error');
+      toast(`暂停失败：${errorText(error)}`, 'error');
     }
   }
 

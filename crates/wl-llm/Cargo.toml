@@ -12,7 +12,6 @@ thiserror.workspace = true
 tokio.workspace = true
 reqwest.workspace = true
 async-trait.workspace = true
-futures.workspace = true
 tracing.workspace = true
 # 仅用于 JSON Schema 子集的 `pattern` 关键字校验；工作区已有该依赖。
 regex.workspace = true
