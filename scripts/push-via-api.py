@@ -199,9 +199,11 @@ def main() -> int:
         remote_tip = resp.json()["object"]["sha"]
         detail = api(session, "GET", f"{api_root}/repos/{slug}/git/commits/{remote_tip}")
         remote_tree = detail.json()["tree"]["sha"]
-    else:
+    elif resp.status_code == 404:
         print("远端分支为空")
         seed_empty(session, api_root, slug, branch)
+    else:
+        raise SystemExit(f"读取远端分支失败 {resp.status_code}: {resp.text[:200]}")
 
     if args.from_root:
         base = None

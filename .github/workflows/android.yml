@@ -86,12 +86,15 @@ jobs:
           distribution: temurin
           java-version: 21
 
+      # 默认的 packages 含 tools，这个包在新版 SDK 里已移除，会直接报
+      # "Failed to find package 'tools'"；只留 platform-tools。
       - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
       # Tauri 2.13 生成的工程用 compileSdk 37；NDK 版本必须与生成的工程一致。
       - name: Install SDK platform and NDK
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
           sdkmanager --install "platforms;android-37.0" "build-tools;37.0.0" "ndk;27.2.12479018"
           echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
