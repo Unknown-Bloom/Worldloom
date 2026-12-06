@@ -1,0 +1,685 @@
+import type {
+  Chapter,
+  ChapterCreatedPayload,
+  Entity,
+  Fact,
+  Hook,
+  ImportPreview,
+  Job,
+  JobProgressPayload,
+  LogLine,
+  Relation,
+  Settings,
+  World,
+  WorldDetail
+} from '../types';
+import { createDemoState, logScript, type DemoState } from './data';
+
+/* ------------------------------------------------------------------ */
+/* 内存状态                                                            */
+/* ------------------------------------------------------------------ */
+
+let cache: DemoState | null = null;
+
+function db(): DemoState {
+  if (!cache) cache = createDemoState();
+  return cache;
+}
+
+type Listener = (payload: unknown) => void;
+const bus = new Map<string, Set<Listener>>();
+
+export function demoListen(event: string, cb: Listener): () => void {
+  let set = bus.get(event);
+  if (!set) {
+    set = new Set();
+    bus.set(event, set);
+  }
+  set.add(cb);
+  return () => {
+    set?.delete(cb);
+  };
+}
+
+function emit(event: string, payload: unknown): void {
+  bus.get(event)?.forEach((cb) => {
+    try {
+      cb(payload);
+    } catch {
+      /* 单个订阅者异常不影响其他订阅 */
+    }
+  });
+}
+
+const jobs = new Map<string, Job>();
+const timers = new Map<string, ReturnType<typeof setTimeout>[]>();
+
+function track(jobId: string, handle: ReturnType<typeof setTimeout>): void {
+  const list = timers.get(jobId) ?? [];
+  list.push(handle);
+  timers.set(jobId, list);
+}
+
+function clearJobTimers(jobId: string): void {
+  timers.get(jobId)?.forEach((t) => clearTimeout(t));
+  timers.delete(jobId);
+}
+
+function delay(min = 120, max = 400): Promise<void> {
+  const ms = min + Math.random() * (max - min);
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function uid(prefix: string): string {
+  return `${prefix}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function clone<T>(v: T): T {
+  return JSON.parse(JSON.stringify(v)) as T;
+}
+
+function wordCount(text: string): number {
+  return text.replace(/\s/g, '').length;
+}
+
+const CN_DIGITS = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+
+function cnNumber(n: number): string {
+  if (n < 10) return CN_DIGITS[n];
+  if (n < 20) return `十${n % 10 === 0 ? '' : CN_DIGITS[n % 10]}`;
+  if (n < 100) return `${CN_DIGITS[Math.floor(n / 10)]}十${n % 10 === 0 ? '' : CN_DIGITS[n % 10]}`;
+  return String(n);
+}
+
+function syncWorld(worldId: string): void {
+  const s = db();
+  const world = s.worlds.find((w) => w.id === worldId);
+  if (!world) return;
+  const chapters = s.chapters[worldId] ?? [];
+  const entities = s.entities[worldId] ?? [];
+  const issues = s.issues[worldId] ?? [];
+  world.chapterCount = chapters.length;
+  world.entityCount = entities.length;
+  world.openIssueCount = issues.filter((i) => i.status === 'open' || i.status === 'human_pending').length;
+  world.updatedAt = new Date().toISOString();
+
+  const detail = s.details[worldId];
+  if (detail) {
+    const facts = s.facts[worldId] ?? [];
+    detail.chapterCount = world.chapterCount;
+    detail.entityCount = world.entityCount;
+    detail.openIssueCount = world.openIssueCount;
+    detail.updatedAt = world.updatedAt;
+    detail.stats = {
+      entities: entities.length,
+      facts: facts.length,
+      hooks: (s.hooks[worldId] ?? []).length,
+      chapters: chapters.length,
+      issues: world.openIssueCount,
+      words: chapters.reduce((sum, c) => sum + c.wordCount, 0),
+      costCny: detail.stats?.costCny ?? 0
+    };
+  }
+}
+
+function requireWorld(worldId: string): WorldDetail {
+  const detail = db().details[worldId];
+  if (!detail) throw new Error(`世界不存在：${worldId}`);
+  return detail;
+}
+
+/* ------------------------------------------------------------------ */
+/* 导入预览                                                            */
+/* ------------------------------------------------------------------ */
+
+function previewFor(path: string): ImportPreview {
+  const base = db().importPreview;
+  const filename = path.split(/[\\/]/).pop() || base.filename;
+  const lower = filename.toLowerCase();
+  const format = lower.endsWith('.md')
+    ? 'Markdown'
+    : lower.endsWith('.docx')
+      ? 'DOCX'
+      : lower.endsWith('.epub')
+        ? 'EPUB'
+        : 'TXT';
+  const encoding = /gbk|gb18030|gb2312/.test(lower) ? 'GB18030' : 'UTF-8';
+  return { ...clone(base), path, filename, format, encoding };
+}
+
+/* ------------------------------------------------------------------ */
+/* 任务模拟                                                            */
+/* ------------------------------------------------------------------ */
+
+const GENERIC_SCRIPT: [string, string, number, number][] = [
+  ['Showrunner', '选拍 · 下一拍「门后的风」', 780, 1520],
+  ['Actor', '意图：主角想推开第一扇门', 1180, 2210],
+  ['Actor', '意图：门外的人先一步等候', 1090, 2080],
+  ['Arbiter', '判定：成功 · 代价「留下痕迹」', 610, 940],
+  ['Writer', '起草场景 1/3 · 门与风', 2640, 5120],
+  ['Writer', '起草场景 2/3 · 未干的名字', 2810, 5360],
+  ['Writer', '起草场景 3/3 · 第一声轻响', 2590, 4980],
+  ['Critic', '评审：开场稳，结尾可再收', 910, 1720],
+  ['Auditor', '事实核查：0 项疑点', 860, 1630],
+  ['Advocate', '无被驳回项', 420, 760],
+  ['Judge', '裁定：全部放行', 380, 690],
+  ['Archivist', '提交 delta：+6 facts · 2 hooks', 1120, 2140]
+];
+
+function genericChapter(worldTitle: string): string {
+  return `夜从${worldTitle}的边缘漫上来。
+
+有人推开第一扇门，风先一步进去。桌上的灯晃了一下，照见墙上尚未干透的字迹——那是一个名字，被写了又划掉。
+
+“你确定要从这里开始？”身后的人问。
+
+没有人回答。远处传来一声极轻的响动，像有什么东西，终于开始转动。`;
+}
+
+function startGenerate(worldId: string): Job {
+  const s = db();
+  const world = requireWorld(worldId);
+  const chapters = (s.chapters[worldId] ??= []);
+  const idx = chapters.reduce((m, c) => Math.max(m, c.idx), 0) + 1;
+  const script = worldId === 'w-memory' ? logScript : GENERIC_SCRIPT;
+  const job: Job = {
+    id: uid('job-gen'),
+    kind: 'generate',
+    status: 'running',
+    stage: 'showrunner',
+    progress: 0,
+    message: 'Showrunner 正在选拍',
+    costCny: 0
+  };
+  jobs.set(job.id, job);
+
+  const chapterId = uid(`ch-${worldId}`);
+  let cost = 0;
+  let chapterCreated = false;
+
+  script.forEach((entry, i) => {
+    const handle = setTimeout(() => {
+      if (job.status !== 'running') return;
+      const [agent, action, tokens, ms] = entry;
+      cost += 0.02 + (i % 4) * 0.013;
+      job.costCny = Number(cost.toFixed(2));
+      job.progress = Math.round(((i + 1) / script.length) * 100);
+      job.message = action;
+
+      const line: LogLine = { ts: new Date().toISOString(), agent, action, tokens, ms };
+      s.logs[worldId] = [...(s.logs[worldId] ?? []), line].slice(-160);
+      emit('log://line', line);
+      emit('job://progress', {
+        jobId: job.id,
+        stage: agent,
+        progress: job.progress,
+        message: action,
+        costCny: job.costCny
+      } satisfies JobProgressPayload);
+
+      if (!chapterCreated && agent.startsWith('Writer')) {
+        chapterCreated = true;
+        const memory = worldId === 'w-memory';
+        const body = memory
+          ? `沉钟响过之后，城里的人开始学会在梦里说话。
+
+林昭站在钟下，掌心的银钱还带着体温。白露说，合拢的银钱只认一个主人，而那个人不是他。他没有争辩，只是把银钱重新嵌回钟身的凹槽，听它发出很轻的一声。
+
+“你娘当年也这么做过。”白露在他身后说。
+
+“她做成了吗？”
+
+“她做成了。”白露顿了顿，“所以她死了。”
+
+远处，阿绫抱着一篮白花，从码头那头跑过来。她的鞋湿了，花却一朵没少。`
+          : genericChapter(world.title);
+        const chapter: Chapter = {
+          id: chapterId,
+          worldId,
+          idx,
+          title: memory
+            ? `第${cnNumber(idx)}章 银钱与白花`
+            : `第${cnNumber(idx)}章 ${idx === 1 ? '第一夜' : '门后的风'}`,
+          wordCount: wordCount(body),
+          status: 'generating',
+          updatedAt: new Date().toISOString(),
+          bodyMd: body
+        };
+        chapters.push(chapter);
+        syncWorld(worldId);
+        emit('chapter://created', { chapterId, idx } satisfies ChapterCreatedPayload);
+      }
+
+      if (i === script.length - 1) {
+        job.status = 'succeeded';
+        job.stage = 'done';
+        job.progress = 100;
+        job.message = `第${cnNumber(idx)}章已完成`;
+        const created = chapters.find((c) => c.id === chapterId);
+        if (created) created.status = 'final';
+        if (world) world.updatedAt = new Date().toISOString();
+        detailCost(worldId, cost);
+        emit('job://progress', {
+          jobId: job.id,
+          stage: 'done',
+          progress: 100,
+          message: job.message,
+          costCny: job.costCny
+        } satisfies JobProgressPayload);
+        clearJobTimers(job.id);
+      }
+    }, 700 + i * 780);
+    track(job.id, handle);
+  });
+
+  return job;
+}
+
+function detailCost(worldId: string, delta: number): void {
+  const detail = db().details[worldId];
+  if (detail?.stats) detail.stats.costCny = Number((detail.stats.costCny + delta).toFixed(2));
+}
+
+function startImport(worldId: string): Job {
+  const s = db();
+  const job: Job = {
+    id: uid('job-imp'),
+    kind: 'import',
+    status: 'running',
+    stage: 'parse',
+    progress: 0,
+    message: '解析文本',
+    costCny: 0
+  };
+  jobs.set(job.id, job);
+
+  const stages: { key: string; label: string; progress: number; cost: number }[] = [
+    { key: 'parse', label: '切章与归一化', progress: 12, cost: 0.02 },
+    { key: 'extract', label: '抽取实体与事实', progress: 42, cost: 0.46 },
+    { key: 'reconcile', label: '对齐与裁决', progress: 68, cost: 0.7 },
+    { key: 'baseline', label: '锁定基线', progress: 86, cost: 0.86 },
+    { key: 'prime', label: '生成续写启动包', progress: 100, cost: 0.94 }
+  ];
+
+  stages.forEach((stage, i) => {
+    const handle = setTimeout(
+      () => {
+        if (job.status !== 'running') return;
+        job.stage = stage.key;
+        job.progress = stage.progress;
+        job.costCny = stage.cost;
+        job.message = stage.label;
+        emit('job://progress', {
+          jobId: job.id,
+          stage: stage.key,
+          progress: stage.progress,
+          message: stage.label,
+          costCny: stage.cost
+        } satisfies JobProgressPayload);
+
+        if (i === stages.length - 1) {
+          job.status = 'succeeded';
+          job.report = clone(s.importReport);
+          materializeImport(worldId);
+        }
+      },
+      500 + i * 1250
+    );
+    track(job.id, handle);
+  });
+
+  return job;
+}
+
+/** 把导入结果落进一个空世界，让演示可以完整进入世界页。 */
+function materializeImport(worldId: string): void {
+  const s = db();
+  const world = s.worlds.find((w) => w.id === worldId);
+  const detail = s.details[worldId];
+  if (!world || !detail) return;
+  if ((s.chapters[worldId] ?? []).length > 0) {
+    syncWorld(worldId);
+    return;
+  }
+
+  const source = s.chapters['w-memory'] ?? [];
+  s.chapters[worldId] = source.map((c) => ({
+    ...clone(c),
+    id: `imp-${worldId}-${c.idx}`,
+    worldId
+  }));
+
+  const remap = <T extends { worldId?: string }>(item: T): T => ({ ...clone(item), worldId });
+  if ((s.entities[worldId] ?? []).length === 0) {
+    s.entities[worldId] = (s.entities['w-memory'] ?? []).map((e) => remap(e));
+    s.facts[worldId] = (s.facts['w-memory'] ?? []).map((f) => remap(f));
+    s.hooks[worldId] = (s.hooks['w-memory'] ?? []).map((h) => remap(h));
+    s.relations[worldId] = (s.relations['w-memory'] ?? []).map((r) => remap(r));
+    s.issues[worldId] = (s.issues['w-memory'] ?? []).map((i) => ({
+      ...remap(i),
+      id: `imp-${i.id}`,
+      chapterId: `imp-${worldId}-${i.chapterIdx}`
+    }));
+  }
+
+  detail.canonRules = '记忆可买卖但须登记；记忆税一年一缴；缄默会不得直接取走已登记的记忆。';
+  detail.styleSample = '雨落在记忆之城的青石板上，声音像有人在很远的地方数钱。';
+  world.entryMode = 'import';
+  world.updatedAt = new Date().toISOString();
+  s.logs[worldId] = [
+    {
+      ts: new Date().toISOString(),
+      agent: 'Ingest',
+      action: '导入完成：12 章 · 98,420 字 · 23 条新事实',
+      tokens: 0,
+      ms: 6250
+    }
+  ];
+  syncWorld(worldId);
+}
+
+/* ------------------------------------------------------------------ */
+/* invoke                                                              */
+/* ------------------------------------------------------------------ */
+
+export async function demoInvoke(cmd: string, raw: Record<string, unknown>): Promise<unknown> {
+  await delay();
+  const s = db();
+  const args = raw ?? {};
+
+  switch (cmd) {
+    case 'world_list':
+      return clone(s.worlds);
+
+    case 'world_create': {
+      const title = String(args.title ?? '未命名世界').trim() || '未命名世界';
+      const premise = String(args.premise ?? '');
+      const genre = String(args.genre ?? '未分类');
+      const tone = String(args.tone ?? '未定');
+      const entryMode = args.entryMode === 'import' ? 'import' : 'scratch';
+      const id = uid('w');
+      const nowIso = new Date().toISOString();
+      const world: World = {
+        id,
+        title,
+        premise,
+        genre,
+        tone,
+        entryMode,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        chapterCount: 0,
+        entityCount: 0,
+        openIssueCount: 0
+      };
+      s.worlds.unshift(world);
+      s.details[id] = {
+        ...world,
+        canonRules: '',
+        styleSample: '',
+        stats: { entities: 0, facts: 0, hooks: 0, chapters: 0, issues: 0, words: 0, costCny: 0 }
+      };
+      s.entities[id] = [];
+      s.facts[id] = [];
+      s.hooks[id] = [];
+      s.relations[id] = [];
+      s.chapters[id] = [];
+      s.issues[id] = [];
+      s.logs[id] = [];
+      s.beats[id] = {
+        idx: 1,
+        goal: '建立第一拍：让主角在开场十分钟内遇上无法回避的麻烦。',
+        tension: '中',
+        focus: [],
+        note: '从零孵化，Showrunner 尚未开跑。'
+      };
+      s.style[id] = {
+        baselineLabel: '尚无基线',
+        currentLabel: '尚无样本',
+        metrics: [],
+        drift: [{ label: '等待第一批正文', note: '写完 3 章后自动生成文风基线。', level: 'stable' }]
+      };
+      return clone(world);
+    }
+
+    case 'world_get':
+      return clone(requireWorld(String(args.id)));
+
+    case 'world_stats':
+      return clone(requireWorld(String(args.id)).stats);
+
+    case 'entities_list': {
+      const worldId = String(args.worldId);
+      let list = clone(s.entities[worldId] ?? []);
+      const kind = args.kind ? String(args.kind) : null;
+      if (kind) list = list.filter((e) => e.kind === kind);
+      return list;
+    }
+
+    case 'facts_list': {
+      const worldId = String(args.worldId);
+      let list = clone(s.facts[worldId] ?? []);
+      const subjectId = args.subjectId ? String(args.subjectId) : null;
+      if (subjectId) list = list.filter((f) => f.subjectId === subjectId);
+      if (args.activeOnly) list = list.filter((f) => f.validUntilChapter === null);
+      return list;
+    }
+
+    case 'hooks_list':
+      return clone(s.hooks[String(args.worldId)] ?? []);
+
+    case 'relations_list':
+      return clone(s.relations[String(args.worldId)] ?? []);
+
+    case 'graph_get': {
+      const worldId = String(args.worldId);
+      const entities = s.entities[worldId] ?? [];
+      const relations = s.relations[worldId] ?? [];
+      return {
+        nodes: entities.map((e) => ({ id: e.id, name: e.name, kind: e.kind })),
+        edges: relations.map((r) => ({
+          id: r.id,
+          src: r.srcId,
+          dst: r.dstId,
+          label: r.label,
+          strength: r.strength
+        }))
+      };
+    }
+
+    case 'chapters_list': {
+      const worldId = String(args.worldId);
+      const list = (s.chapters[worldId] ?? [])
+        .slice()
+        .sort((a, b) => a.idx - b.idx)
+        .map((c) => ({
+          id: c.id,
+          worldId: c.worldId,
+          idx: c.idx,
+          title: c.title,
+          wordCount: c.wordCount,
+          status: c.status,
+          updatedAt: c.updatedAt
+        }));
+      return list;
+    }
+
+    case 'chapter_get': {
+      const id = String(args.id);
+      for (const worldId of Object.keys(s.chapters)) {
+        const found = s.chapters[worldId].find((c) => c.id === id);
+        if (found) return clone(found);
+      }
+      throw new Error(`章节不存在：${id}`);
+    }
+
+    case 'chapter_save': {
+      const id = String(args.id);
+      const body = String(args.bodyMd ?? '');
+      for (const worldId of Object.keys(s.chapters)) {
+        const found = s.chapters[worldId].find((c) => c.id === id);
+        if (found) {
+          found.bodyMd = body;
+          found.wordCount = wordCount(body);
+          found.status = 'final';
+          found.updatedAt = new Date().toISOString();
+          syncWorld(worldId);
+          return clone(found);
+        }
+      }
+      throw new Error(`章节不存在：${id}`);
+    }
+
+    case 'issues_list': {
+      const worldId = String(args.worldId);
+      let list = clone(s.issues[worldId] ?? []);
+      const status = args.status ? String(args.status) : null;
+      if (status) list = list.filter((i) => i.status === status);
+      return list;
+    }
+
+    case 'issue_update': {
+      const id = String(args.id);
+      const action = String(args.action);
+      for (const worldId of Object.keys(s.issues)) {
+        const found = s.issues[worldId].find((i) => i.id === id);
+        if (!found) continue;
+        if (action === 'dismiss') found.status = 'dismissed';
+        else if (action === 'resolve') found.status = 'resolved';
+        else if (action === 'rewrite') found.status = 'auto_fixed';
+        syncWorld(worldId);
+        return clone(found);
+      }
+      throw new Error(`问题不存在：${id}`);
+    }
+
+    case 'audit_run': {
+      const worldId = String(args.worldId);
+      const job: Job = {
+        id: uid('job-audit'),
+        kind: 'audit',
+        status: 'running',
+        stage: 'lint',
+        progress: 0,
+        message: 'L0 文本 Lint',
+        costCny: 0
+      };
+      jobs.set(job.id, job);
+      const steps = [
+        ['L0 文本 Lint', 18],
+        ['L1 结构 Lint', 42],
+        ['L2 语义稽核', 74],
+        ['L3 确定性门', 92],
+        ['体检报告', 100]
+      ] as const;
+      steps.forEach(([label, progress], i) => {
+        const handle = setTimeout(() => {
+          if (job.status !== 'running') return;
+          job.stage = label;
+          job.progress = progress;
+          job.message = label;
+          job.costCny = Number((0.02 + i * 0.19).toFixed(2));
+          if (progress === 100) job.status = 'succeeded';
+          emit('job://progress', {
+            jobId: job.id,
+            stage: label,
+            progress,
+            message: label,
+            costCny: job.costCny
+          } satisfies JobProgressPayload);
+        }, 300 + i * 520);
+        track(job.id, handle);
+      });
+      return { jobId: job.id };
+    }
+
+    case 'generate_start': {
+      const worldId = String(args.worldId);
+      requireWorld(worldId);
+      const job = startGenerate(worldId);
+      return { jobId: job.id };
+    }
+
+    case 'job_cancel': {
+      const jobId = String(args.jobId);
+      const job = jobs.get(jobId);
+      clearJobTimers(jobId);
+      if (job) {
+        job.status = 'cancelled';
+        job.stage = 'paused';
+        job.message = '已暂停，可随时继续';
+        emit('job://progress', {
+          jobId,
+          stage: 'paused',
+          progress: job.progress,
+          message: job.message,
+          costCny: job.costCny
+        } satisfies JobProgressPayload);
+      }
+      return;
+    }
+
+    case 'job_status': {
+      const job = jobs.get(String(args.jobId));
+      if (!job) throw new Error('任务不存在');
+      return clone(job);
+    }
+
+    case 'import_preview':
+      return previewFor(String(args.path ?? '记忆之城_全本.txt'));
+
+    case 'import_run': {
+      const worldId = String(args.worldId);
+      requireWorld(worldId);
+      const job = startImport(worldId);
+      return { jobId: job.id };
+    }
+
+    case 'settings_get':
+      return clone(s.settings);
+
+    case 'settings_set': {
+      const patch = (args.patch ?? {}) as Partial<Settings>;
+      s.settings = {
+        provider: { ...s.settings.provider, ...(patch.provider ?? {}) },
+        generation: { ...s.settings.generation, ...(patch.generation ?? {}) },
+        audit: { ...s.settings.audit, ...(patch.audit ?? {}) }
+      };
+      return clone(s.settings);
+    }
+
+    case 'style_get': {
+      const worldId = String(args.worldId);
+      return clone(
+        s.style[worldId] ?? {
+          baselineLabel: '尚无基线',
+          currentLabel: '尚无样本',
+          metrics: [],
+          drift: []
+        }
+      );
+    }
+
+    case 'console_state': {
+      const worldId = String(args.worldId);
+      requireWorld(worldId);
+      const fresh = worldId !== 'w-memory';
+      return clone({
+        logs: s.logs[worldId] ?? [],
+        beat: s.beats[worldId] ?? {
+          idx: 1,
+          goal: '等待第一次选拍。',
+          tension: '中',
+          focus: [],
+          note: ''
+        },
+        agents: fresh
+          ? s.agents.map((agent) => ({ ...agent, status: 'idle' as const, lastOutput: '' }))
+          : s.agents
+      });
+    }
+
+    default:
+      throw new Error(`未知命令：${cmd}`);
+  }
+}

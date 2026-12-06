@@ -1,0 +1,302 @@
+/**
+ * 织界 · 前端类型契约
+ * 字段名与 PLAN.md §12 对齐，统一 camelCase；Rust 端 serde 使用 rename_all = "camelCase"。
+ */
+
+export type EntryMode = 'scratch' | 'import';
+
+export type EntityKind = 'character' | 'location' | 'faction' | 'item' | 'concept';
+
+export type EntityStatus = 'active' | 'dead' | 'missing' | 'sealed';
+
+export type FactType = 'canon' | 'derived' | 'rumor';
+
+export type HookStatus = 'open' | 'progressing' | 'deferred' | 'resolved' | 'superseded';
+
+export type ChapterStatus = 'draft' | 'generating' | 'final' | 'imported';
+
+export type IssueSeverity = 'blocker' | 'major' | 'minor' | 'pending';
+
+export type IssueStatus = 'open' | 'auto_fixed' | 'human_pending' | 'dismissed' | 'resolved';
+
+export type Autonomy = 'confirm' | 'semi' | 'auto';
+
+export type ProviderKind = 'openai' | 'ollama' | 'mock';
+
+export type SheetValue = string | string[] | number;
+
+export interface World {
+  id: string;
+  title: string;
+  premise: string;
+  genre: string;
+  tone: string;
+  entryMode: EntryMode;
+  createdAt: string;
+  updatedAt: string;
+  chapterCount: number;
+  entityCount: number;
+  openIssueCount: number;
+}
+
+export interface Stats {
+  entities: number;
+  facts: number;
+  hooks: number;
+  chapters: number;
+  issues: number;
+  words: number;
+  costCny: number;
+}
+
+export interface WorldDetail extends World {
+  stats: Stats;
+  canonRules: string;
+  styleSample: string;
+}
+
+export interface Entity {
+  id: string;
+  worldId: string;
+  kind: EntityKind;
+  name: string;
+  aliases: string[];
+  oneLiner: string;
+  sheet: Record<string, SheetValue>;
+  origin: 'imported' | 'derived';
+  status: EntityStatus;
+  firstAppearanceChapter: number;
+  updatedAt: string;
+}
+
+export interface Fact {
+  id: string;
+  worldId: string;
+  subjectId: string;
+  subjectName: string;
+  predicate: string;
+  objectText: string;
+  factType: FactType;
+  confidence: number;
+  origin: 'imported' | 'derived';
+  sourceChapter: number;
+  validFromChapter: number;
+  validUntilChapter: number | null;
+  locked: boolean;
+}
+
+export interface Hook {
+  id: string;
+  worldId: string;
+  kind: string;
+  title: string;
+  status: HookStatus;
+  startChapter: number;
+  lastAdvancedChapter: number;
+  expectedPayoff: string;
+  notes: string;
+}
+
+export interface Relation {
+  id: string;
+  worldId: string;
+  srcId: string;
+  dstId: string;
+  kind: string;
+  label: string;
+  strength: number;
+  sinceChapter: number;
+  untilChapter: number | null;
+  note: string;
+}
+
+export interface GraphNode {
+  id: string;
+  name: string;
+  kind: EntityKind;
+}
+
+export interface GraphEdge {
+  id: string;
+  src: string;
+  dst: string;
+  label: string;
+  strength: number;
+}
+
+export interface Graph {
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+}
+
+export interface ChapterMeta {
+  id: string;
+  worldId: string;
+  idx: number;
+  title: string;
+  wordCount: number;
+  status: ChapterStatus;
+  updatedAt: string;
+}
+
+export interface Chapter extends ChapterMeta {
+  bodyMd: string;
+}
+
+export interface EvidenceRef {
+  chapterIdx: number;
+  lineStart: number;
+  lineEnd: number;
+  quote: string;
+}
+
+export interface Issue {
+  id: string;
+  worldId: string;
+  chapterId: string;
+  chapterIdx: number;
+  type: string;
+  severity: IssueSeverity;
+  confidence: number;
+  evidence: EvidenceRef[];
+  conflictingFactIds: string[];
+  explanation: string;
+  suggestedFix: string;
+  code: string;
+  status: IssueStatus;
+  createdAt: string;
+}
+
+export interface StyleMetric {
+  key: string;
+  label: string;
+  baseline: number;
+  current: number;
+  unit: string;
+}
+
+export interface StyleMetrics {
+  baselineLabel: string;
+  currentLabel: string;
+  metrics: StyleMetric[];
+  drift: { label: string; note: string; level: 'stable' | 'drift' | 'alert' }[];
+}
+
+export interface ProviderConfig {
+  provider: ProviderKind;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+}
+
+export interface GenerationConfig {
+  chapterWords: number;
+  temperature: number;
+  autonomy: Autonomy;
+  rewriteLimit: number;
+}
+
+export interface AuditConfig {
+  bias: 'fluent' | 'strict';
+  hookOverdueThreshold: number;
+}
+
+export interface Settings {
+  provider: ProviderConfig;
+  generation: GenerationConfig;
+  audit: AuditConfig;
+}
+
+export interface ImportChapter {
+  idx: number;
+  title: string;
+  wordCount: number;
+  excluded?: boolean;
+}
+
+export interface ImportPreview {
+  path: string;
+  filename: string;
+  format: string;
+  encoding: string;
+  wordCount: number;
+  /** 切分器的告警：短章合并、阈值自适应、编码回退等，必须让用户看到。 */
+  warnings: string[];
+  chapters: ImportChapter[];
+}
+
+export interface ImportConflict {
+  id: string;
+  entityName: string;
+  field: string;
+  settingText: string;
+  manuscriptText: string;
+  chapterIdx: number;
+  lineStart: number;
+  lineEnd: number;
+  quote: string;
+}
+
+export interface ImportDuplicate {
+  id: string;
+  primary: { name: string; aliases: string[]; chapter: number };
+  secondary: { name: string; aliases: string[]; chapter: number };
+  confidence: number;
+}
+
+export interface ImportReport {
+  entityStats: { kind: string; label: string; count: number; added: number }[];
+  conflicts: ImportConflict[];
+  duplicates: ImportDuplicate[];
+  factsAdded: number;
+  hooksFound: number;
+  costCny: number;
+}
+
+export interface Job {
+  id: string;
+  kind: string;
+  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
+  stage: string;
+  progress: number;
+  message: string;
+  costCny: number;
+  report?: ImportReport;
+}
+
+export interface Beat {
+  idx: number;
+  goal: string;
+  tension: '低' | '中' | '高';
+  focus: string[];
+  note: string;
+}
+
+export interface LogLine {
+  ts: string;
+  agent: string;
+  action: string;
+  tokens: number;
+  ms: number;
+}
+
+export interface AgentState {
+  key: string;
+  name: string;
+  role: string;
+  status: 'idle' | 'running' | 'done';
+  lastOutput: string;
+}
+
+export interface JobProgressPayload {
+  jobId: string;
+  stage: string;
+  progress: number;
+  message: string;
+  costCny: number;
+}
+
+export interface ChapterCreatedPayload {
+  chapterId: string;
+  idx: number;
+}

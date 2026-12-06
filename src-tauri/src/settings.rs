@@ -1,0 +1,79 @@
+//! 应用设置。整体以 JSON 存进 `settings` 表，避免每加一个开关就改表结构。
+//!
+//! 密钥说明：v1 存 SQLite（应用私有目录）。Android Keystore 加密放在打包阶段，
+//! 已在 README 标注为待办，不在这里假装安全。
+
+use serde::{Deserialize, Serialize};
+use wl_store::Db;
+
+const KEY: &str = "app.settings";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderConfig {
+    pub provider: String,
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GenerationConfig {
+    pub chapter_words: u32,
+    pub temperature: f32,
+    pub autonomy: String,
+    pub rewrite_limit: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditConfig {
+    pub bias: String,
+    pub hook_overdue_threshold: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+    pub provider: ProviderConfig,
+    pub generation: GenerationConfig,
+    pub audit: AuditConfig,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            provider: ProviderConfig {
+                provider: "mock".into(),
+                base_url: "https://api.deepseek.com/v1".into(),
+                api_key: String::new(),
+                model: "deepseek-chat".into(),
+            },
+            generation: GenerationConfig {
+                chapter_words: 2000,
+                temperature: 0.85,
+                autonomy: "semi".into(),
+                rewrite_limit: 2,
+            },
+            audit: AuditConfig {
+                bias: "fluent".into(),
+                hook_overdue_threshold: 8,
+            },
+        }
+    }
+}
+
+impl Settings {
+    pub fn load(db: &Db) -> Result<Self, wl_store::StoreError> {
+        match db.get_setting(KEY)? {
+            Some(raw) => Ok(serde_json::from_str(&raw).unwrap_or_default()),
+            None => Ok(Self::default()),
+        }
+    }
+
+    pub fn save(&self, db: &Db) -> Result<(), wl_store::StoreError> {
+        let raw = serde_json::to_string(self).unwrap_or_else(|_| "{}".into());
+        db.set_setting(KEY, &raw)
+    }
+}

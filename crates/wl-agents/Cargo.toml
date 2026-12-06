@@ -1,0 +1,19 @@
+[package]
+name = "wl-agents"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "织界 Agent 层：11 类 Agent、稽核三件套、引擎循环"
+
+[dependencies]
+wl-core.workspace = true
+wl-llm.workspace = true
+wl-text.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+tracing.workspace = true

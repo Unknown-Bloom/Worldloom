@@ -1,0 +1,35 @@
+[package]
+name = "worldloom-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "织界 Android / 桌面应用"
+
+[lib]
+name = "worldloom_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-fs = "2"
+tauri-plugin-opener = "2"
+wl-core.workspace = true
+wl-store.workspace = true
+wl-agents.workspace = true
+wl-engine.workspace = true
+tracing.workspace = true
+wl-llm.workspace = true
+wl-text.workspace = true
+wl-ingest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+blake3.workspace = true
+base64 = "0.22"

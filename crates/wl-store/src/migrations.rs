@@ -1,0 +1,229 @@
+//! 迁移脚本。
+//!
+//! `MIGRATIONS[i]` 把库从版本 `i` 升到 `i+1`，版本号用 SQLite 内置的 `PRAGMA user_version`
+//! 记录。`Db::migrate` 逐条在**独立事务**里执行：中途失败不会留下半套表。
+//!
+//! 所有语句都是 `IF NOT EXISTS`，因此即使 `user_version` 被外部改写、重复执行也不报错
+//! （幂等）。这是“必须可重复 migrate 不报错”的兜底。
+//!
+//! 设计要点（对应 PLAN §12 与任务书）：
+//! - 枚举存 TEXT（snake_case 字面量），数组/对象存 JSON TEXT，布尔存 INTEGER 0/1。
+//! - `facts` 唯一索引 `(world_id, subject_id, predicate) WHERE valid_until_chapter IS NULL`
+//!   保证同一 `(主体, 谓词)` 至多一条“当前有效”。
+//! - `chapters` 唯一 `(world_id, idx)`；`snapshots` 唯一 `(world_id, chapter)`。
+//! - `issues` 建 `(world_id, status)`、`(world_id, code)` 索引。
+//! - 快照 blob 用 JSON TEXT 而非 BLOB，便于 `sqlite3` 直接查看与调试；`state_hash` 单列冗余校验。
+
+/// 迁移脚本列表。只追加、不改历史项（否则已升级的库会与脚本不一致）。
+pub(crate) const MIGRATIONS: &[&str] = &[/* v1：全部核心表 */ r#"
+CREATE TABLE IF NOT EXISTS worlds (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    premise TEXT NOT NULL DEFAULT '',
+    genre TEXT NOT NULL DEFAULT '',
+    tone TEXT NOT NULL DEFAULT '',
+    entry_mode TEXT NOT NULL,
+    canon_rules TEXT NOT NULL DEFAULT '[]',
+    config TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    last_applied_chapter INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS entities (
+    id TEXT PRIMARY KEY,
+    world_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    aliases TEXT NOT NULL DEFAULT '[]',
+    one_liner TEXT NOT NULL DEFAULT '',
+    sheet TEXT NOT NULL DEFAULT '{}',
+    origin TEXT NOT NULL,
+    status TEXT NOT NULL,
+    first_appearance_chapter INTEGER,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_entities_world_kind ON entities(world_id, kind);
+
+CREATE TABLE IF NOT EXISTS relations (
+    id TEXT PRIMARY KEY,
+    world_id TEXT NOT NULL,
+    src_id TEXT NOT NULL,
+    dst_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    label TEXT NOT NULL DEFAULT '',
+    strength REAL NOT NULL DEFAULT 0,
+    since_chapter INTEGER,
+    until_chapter INTEGER,
+    note TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ix_relations_world ON relations(world_id);
+
+CREATE TABLE IF NOT EXISTS facts (
+    id TEXT PRIMARY KEY,
+    world_id TEXT NOT NULL,
+    subject_id TEXT NOT NULL,
+    predicate TEXT NOT NULL,
+    object_text TEXT NOT NULL,
+    fact_type TEXT NOT NULL,
+    confidence REAL NOT NULL DEFAULT 0,
+    origin TEXT NOT NULL,
+    source_chapter INTEGER NOT NULL,
+    valid_from_chapter INTEGER NOT NULL,
+    valid_until_chapter INTEGER,
+    locked INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_fact_active
+    ON facts(world_id, subject_id, predicate) WHERE valid_until_chapter IS NULL;
+CREATE INDEX IF NOT EXISTS ix_facts_world_subject ON facts(world_id, subject_id);
+CREATE INDEX IF NOT EXISTS ix_facts_world_predicate ON facts(world_id, predicate);
+
+CREATE TABLE IF NOT EXISTS hooks (
+    id TEXT PRIMARY KEY,
+    world_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    status TEXT NOT NULL,
+    start_chapter INTEGER NOT NULL,
+    last_advanced_chapter INTEGER NOT NULL,
+    expected_payoff TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    depends_on TEXT NOT NULL DEFAULT '[]',
+    pays_off_in_arc TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_hooks_world_status ON hooks(world_id, status);
+
+CREATE TABLE IF NOT EXISTS chapter_summaries (
+    world_id TEXT NOT NULL,
+    chapter INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    characters TEXT NOT NULL DEFAULT '[]',
+    events TEXT NOT NULL DEFAULT '[]',
+    state_changes TEXT NOT NULL DEFAULT '[]',
+    hook_activity TEXT NOT NULL DEFAULT '[]',
+    mood TEXT NOT NULL DEFAULT '',
+    chapter_type TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (world_id, chapter)
+);
+
+CREATE TABLE IF NOT EXISTS chapters (
+    id TEXT PRIMARY KEY,
+    world_id TEXT NOT NULL,
+    idx INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    outline TEXT NOT NULL DEFAULT '{}',
+    body_md TEXT NOT NULL DEFAULT '',
+    word_count INTEGER NOT NULL DEFAULT 0,
+    content_hash TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL,
+    origin TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_chapters_world_idx ON chapters(world_id, idx);
+
+CREATE TABLE IF NOT EXISTS setting_changes (
+    id TEXT PRIMARY KEY,
+    world_id TEXT NOT NULL,
+    entity_id TEXT NOT NULL DEFAULT '',
+    field TEXT NOT NULL,
+    old_value TEXT NOT NULL DEFAULT '',
+    new_value TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL,
+    source_chapter INTEGER NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    resolved_at TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_setting_changes_world ON setting_changes(world_id);
+
+CREATE TABLE IF NOT EXISTS snapshots (
+    id TEXT PRIMARY KEY,
+    world_id TEXT NOT NULL,
+    chapter INTEGER NOT NULL,
+    state_hash TEXT NOT NULL,
+    blob TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_snapshots_world_chapter ON snapshots(world_id, chapter);
+
+CREATE TABLE IF NOT EXISTS issues (
+    id TEXT PRIMARY KEY,
+    world_id TEXT NOT NULL,
+    chapter_id TEXT,
+    code TEXT NOT NULL,
+    issue_type TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    confidence REAL NOT NULL DEFAULT 0,
+    evidence TEXT NOT NULL DEFAULT '[]',
+    conflicting_fact_ids TEXT NOT NULL DEFAULT '[]',
+    explanation TEXT NOT NULL DEFAULT '',
+    suggested_fix TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL,
+    layer TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_issues_world_status ON issues(world_id, status);
+CREATE INDEX IF NOT EXISTS ix_issues_world_code ON issues(world_id, code);
+
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    encrypted INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS agent_runs (
+    id TEXT PRIMARY KEY,
+    world_id TEXT NOT NULL,
+    chapter_id TEXT,
+    role TEXT NOT NULL,
+    model TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    cost_cny REAL NOT NULL DEFAULT 0,
+    latency_ms INTEGER NOT NULL DEFAULT 0,
+    correction_layer INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL,
+    error TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_agent_runs_world ON agent_runs(world_id, created_at);
+
+CREATE TABLE IF NOT EXISTS style_profiles (
+    id TEXT PRIMARY KEY,
+    world_id TEXT NOT NULL,
+    source TEXT NOT NULL,
+    metrics_json TEXT NOT NULL DEFAULT '{}',
+    sample_text TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_style_profiles_world ON style_profiles(world_id);
+
+CREATE TABLE IF NOT EXISTS import_jobs (
+    id TEXT PRIMARY KEY,
+    world_id TEXT NOT NULL,
+    manuscript_id TEXT,
+    stage TEXT NOT NULL,
+    progress REAL NOT NULL DEFAULT 0,
+    cursor INTEGER NOT NULL DEFAULT 0,
+    cost_cny REAL NOT NULL DEFAULT 0,
+    error TEXT,
+    started_at TEXT NOT NULL,
+    finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_import_jobs_world ON import_jobs(world_id);
+
+CREATE TABLE IF NOT EXISTS manuscript_chapters (
+    id TEXT PRIMARY KEY,
+    world_id TEXT NOT NULL,
+    idx INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    word_count INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_manuscript_world_idx ON manuscript_chapters(world_id, idx);
+
+-- 检索：中文不分词，由 wl-text 把相邻双字用空格拼成 token 后写入 tokens 列。
+CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(tokens, world_id UNINDEXED, tokenize='unicode61');
+"#];

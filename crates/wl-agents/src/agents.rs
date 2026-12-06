@@ -1,0 +1,440 @@
+//! 11 类 Agent 的薄封装：负责拼 user prompt、调用 [`AgentCtx`]、返回强类型。
+//!
+//! 纯编排，不碰数据库、不写 tick 循环、不改 canon——一切落库与推进由引擎实现。
+
+use serde_json::json;
+
+use wl_core::{ChapterSummary, Issue, WorldState};
+
+use crate::ctx::AgentCtx;
+use crate::ids::{assign_entity_ids, ResolvedIds};
+use crate::prompts;
+use crate::schema;
+use crate::types::*;
+use crate::AgentError;
+
+/// 把世界状态压成便于模型阅读的纯文本（只列 id/名称/关键事实/未收伏笔）。
+pub(crate) fn render_state(state: &WorldState) -> String {
+    let mut s = String::new();
+    s.push_str("【实体】\n");
+    for e in &state.entities {
+        s.push_str(&format!(
+            "- {} （{}，{}）{}\n",
+            e.id,
+            e.name,
+            kind_label_str(e),
+            if e.aliases.is_empty() {
+                String::new()
+            } else {
+                format!(" 又称：{}", e.aliases.join("、"))
+            }
+        ));
+    }
+    s.push_str("【有效事实】\n");
+    for f in state.active_facts() {
+        s.push_str(&format!(
+            "- ({}, {}) = {} [{:?}]\n",
+            f.subject_id, f.predicate, f.object_text, f.fact_type
+        ));
+    }
+    s.push_str("【未收伏笔】\n");
+    for h in &state.hooks {
+        if !wl_core::HookStatus::is_terminal(h.status) {
+            s.push_str(&format!(
+                "- {} 《{}》 状态{:?} 埋于第{}章 最后推进第{}章\n",
+                h.id, h.title, h.status, h.start_chapter, h.last_advanced_chapter
+            ));
+        }
+    }
+    s
+}
+
+fn kind_label_str(e: &wl_core::Entity) -> &'static str {
+    match e.kind {
+        wl_core::EntityKind::Character => "角色",
+        wl_core::EntityKind::Location => "地点",
+        wl_core::EntityKind::Faction => "势力",
+        wl_core::EntityKind::Item => "物品",
+        wl_core::EntityKind::Concept => "概念",
+        wl_core::EntityKind::Event => "事件",
+        wl_core::EntityKind::Other => "其他",
+    }
+}
+
+fn j(value: &impl serde::Serialize) -> String {
+    serde_json::to_string_pretty(value).unwrap_or_default()
+}
+
+/// Architect：从一句设定长出世界骨架。
+pub async fn architect(
+    ctx: &AgentCtx<'_>,
+    premise: &str,
+    genre: &str,
+    tone: &str,
+) -> Result<ArchitectOutput, AgentError> {
+    let user = format!(
+        "种子设定：{premise}\n类型：{genre}\n基调：{tone}\n\n请据此生成世界骨架。\
+         实体 key 用 ASCII slug；关系和事实用 key 引用实体。"
+    );
+    let out: ArchitectOutput = ctx
+        .json(
+            "architect",
+            &prompts::system("architect"),
+            &user,
+            schema::architect(),
+        )
+        .await?;
+    validate_architect_refs(&out)?;
+    Ok(out)
+}
+
+/// 校验 Architect 的关系 / 事实引用都能落到实体（key 或名称 / 别名皆可）。
+pub(crate) fn validate_architect_refs(out: &ArchitectOutput) -> Result<ResolvedIds, AgentError> {
+    let resolved = assign_entity_ids(&out.entities);
+    let mut names: Vec<(&str, &str)> = Vec::new();
+    for e in &out.entities {
+        let id = resolved.id_for(&e.key);
+        names.push((e.name.as_str(), id.unwrap_or(e.key.as_str())));
+        for a in &e.aliases {
+            names.push((a.as_str(), id.unwrap_or(e.key.as_str())));
+        }
+    }
+    let lookup = |token: &str| -> Option<String> {
+        if let Some(id) = resolved.id_for(token) {
+            return Some(id.to_string());
+        }
+        names
+            .iter()
+            .find(|(n, _)| *n == token)
+            .map(|(_, id)| (*id).to_string())
+    };
+    for r in &out.relations {
+        if lookup(&r.src).is_none() {
+            return Err(AgentError::MissingEntity(format!(
+                "relation src `{}`",
+                r.src
+            )));
+        }
+        if lookup(&r.dst).is_none() {
+            return Err(AgentError::MissingEntity(format!(
+                "relation dst `{}`",
+                r.dst
+            )));
+        }
+    }
+    for f in &out.facts {
+        if lookup(&f.subject).is_none() {
+            return Err(AgentError::MissingEntity(format!(
+                "fact subject `{}`",
+                f.subject
+            )));
+        }
+    }
+    Ok(resolved)
+}
+
+/// 统一从 Architect 输出解析引用（供引擎建实体时复用）。
+pub fn resolve_architect_ids(out: &ArchitectOutput) -> Result<ResolvedIds, AgentError> {
+    validate_architect_refs(out)
+}
+
+/// Casting：是否需要新角色。
+pub async fn casting(
+    ctx: &AgentCtx<'_>,
+    state: &WorldState,
+    beat: &Beat,
+) -> Result<CastingOutput, AgentError> {
+    let user = format!(
+        "当前世界：\n{}\n\n本章节拍：\n{}\n\n判断是否需要引入新主要角色。",
+        render_state(state),
+        j(beat)
+    );
+    ctx.json(
+        "casting",
+        &prompts::system("casting"),
+        &user,
+        schema::casting(),
+    )
+    .await
+}
+
+/// Showrunner：定这一拍的节拍。
+pub async fn showrunner(
+    ctx: &AgentCtx<'_>,
+    state: &WorldState,
+    chapter: i32,
+    recent: &[ChapterSummary],
+    guidance: &str,
+) -> Result<ShowrunnerOutput, AgentError> {
+    let recent_text = recent
+        .iter()
+        .map(|s| {
+            format!(
+                "第{}章《{}》：事件={}；变化={}；伏笔={}",
+                s.chapter,
+                s.title,
+                s.events.join("；"),
+                s.state_changes.join("；"),
+                s.hook_activity.join("；")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let user = format!(
+        "目标章：第{chapter}章\n用户指导：{guidance}\n\n最近章节摘要：\n{recent_text}\n\n当前世界：\n{}\n\n请给出本章节拍。",
+        render_state(state)
+    );
+    ctx.json(
+        "showrunner",
+        &prompts::system("showrunner"),
+        &user,
+        schema::showrunner(),
+    )
+    .await
+}
+
+/// Actor：单个角色视角提意图（输入隔离）。
+pub async fn actor(
+    ctx: &AgentCtx<'_>,
+    state: &WorldState,
+    character_id: &str,
+    beat: &Beat,
+    public_events: &[String],
+) -> Result<ActorOutput, AgentError> {
+    let me = state.entities.iter().find(|e| e.id == character_id);
+    let sheet = me
+        .map(|e| {
+            format!(
+                "id={} 名称={} 简介={} 角色卡={}",
+                e.id,
+                e.name,
+                e.one_liner,
+                j(&e.sheet)
+            )
+        })
+        .unwrap_or_else(|| format!("id={character_id}（角色卡缺失）"));
+    let user = format!(
+        "你扮演的角色：{sheet}\n\n本章节拍：\n{}\n\n你已知的公开事件：\n- {}\n\n请只从这个角色视角给出意图。",
+        j(beat),
+        if public_events.is_empty() {
+            "（暂无）".to_string()
+        } else {
+            public_events.join("\n- ")
+        }
+    );
+    ctx.json("actor", &prompts::system("actor"), &user, schema::actor())
+        .await
+}
+
+/// Arbiter：在既定骰子内裁定结果。
+pub async fn arbiter(
+    ctx: &AgentCtx<'_>,
+    beat: &Beat,
+    intents: &[ActorOutput],
+    dice: &[DiceRoll],
+) -> Result<ArbiterOutput, AgentError> {
+    let user = format!(
+        "节拍：\n{}\n\n各方意图：\n{}\n\n已掷定的骰子（不得改判）：\n{}\n\n请叙述结果。",
+        j(beat),
+        j(&intents),
+        j(&dice)
+    );
+    ctx.json(
+        "arbiter",
+        &prompts::system("arbiter"),
+        &user,
+        schema::arbiter(),
+    )
+    .await
+}
+
+/// Writer：事件 → 正文。
+#[allow(clippy::too_many_arguments)]
+pub async fn writer(
+    ctx: &AgentCtx<'_>,
+    beat: &Beat,
+    outcome: &Outcome,
+    context: &str,
+    style_sample: &str,
+    target_words: u32,
+    constraints: &[String],
+) -> Result<WriterOutput, AgentError> {
+    let constraints_text = if constraints.is_empty() {
+        "（无额外硬约束）".to_string()
+    } else {
+        constraints
+            .iter()
+            .map(|c| format!("- {c}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let user = format!(
+        "目标字数：约 {target_words} 字（务必落在此区间附近）。\n\n节拍：\n{}\n\n裁定结果：\n{}\n\n上下文（前情与设定）：\n{context}\n\n文风样本：\n{style_sample}\n\n硬约束：\n{constraints_text}\n\n请写本章正文。",
+        j(beat),
+        j(outcome)
+    );
+    ctx.json(
+        "writer",
+        &prompts::system("writer"),
+        &user,
+        schema::writer(),
+    )
+    .await
+}
+
+/// Critic：只评文笔。
+pub async fn critic(ctx: &AgentCtx<'_>, text: &str) -> Result<CriticOutput, AgentError> {
+    let user = format!("请评价以下章节正文：\n\n{text}");
+    ctx.json(
+        "critic",
+        &prompts::system("critic"),
+        &user,
+        schema::critic(),
+    )
+    .await
+}
+
+/// Auditor：只找矛盾、给行号（输入为已编号正文）。
+pub async fn auditor(
+    ctx: &AgentCtx<'_>,
+    numbered_text: &str,
+    state: &WorldState,
+    prior: &[Issue],
+) -> Result<AuditorOutput, AgentError> {
+    let prior_text = if prior.is_empty() {
+        "（无历史问题）".to_string()
+    } else {
+        prior
+            .iter()
+            .map(|i| format!("- code={} 说明={}", i.code, i.explanation))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let user = format!(
+        "已知世界事实与状态：\n{}\n\n上一轮问题（必须复查，逐条交代）：\n{prior_text}\n\n待稽核正文（行号|内容）：\n{numbered_text}\n\n请找出矛盾，给出行号。",
+        render_state(state)
+    );
+    ctx.json(
+        "auditor",
+        &prompts::system("auditor"),
+        &user,
+        schema::auditor(),
+    )
+    .await
+}
+
+/// Advocate：为问题逐条辩护。
+pub async fn advocate(
+    ctx: &AgentCtx<'_>,
+    numbered_text: &str,
+    issues: &[Issue],
+) -> Result<AdvocateOutput, AgentError> {
+    let issues_text = issues
+        .iter()
+        .map(|i| {
+            format!(
+                "- code={} 类型={} claim={} 解释={}",
+                i.code, i.issue_type, i.explanation, i.suggested_fix
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let user = format!(
+        "待辩驳的问题：\n{issues_text}\n\n正文（行号|内容）：\n{numbered_text}\n\n请逐条给出 verdict。"
+    );
+    ctx.json(
+        "advocate",
+        &prompts::system("advocate"),
+        &user,
+        schema::advocate(),
+    )
+    .await
+}
+
+/// Archivist：抽取本章 delta（返回草稿，由 [`crate::archivist::delta_from_draft`] 映射）。
+pub async fn archivist(
+    ctx: &AgentCtx<'_>,
+    text: &str,
+    chapter: i32,
+    state: &WorldState,
+) -> Result<ArchivistOutput, AgentError> {
+    let user = format!(
+        "第{chapter}章正文：\n{text}\n\n当前世界（只用这些 id）：\n{}\n\n请提交本章 delta。",
+        render_state(state)
+    );
+    ctx.json(
+        "archivist",
+        &prompts::system("archivist"),
+        &user,
+        schema::archivist(),
+    )
+    .await
+}
+
+/// 便捷：直接产出可应用到的 `wl_core::Delta`。
+pub async fn archivist_delta(
+    ctx: &AgentCtx<'_>,
+    text: &str,
+    chapter: i32,
+    state: &WorldState,
+) -> Result<wl_core::Delta, AgentError> {
+    let out = archivist(ctx, text, chapter, state).await?;
+    crate::archivist::delta_from_draft(&out.delta, chapter, state)
+}
+
+/// 供引擎快捷构造 meta：把关键输入打成 JSON（便于日志与断点）。
+pub fn meta_json<T: serde::Serialize>(v: &T) -> serde_json::Value {
+    serde_json::to_value(v).unwrap_or(json!(null))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seed(key: &str, kind: &str, name: &str) -> EntitySeed {
+        EntitySeed {
+            key: key.into(),
+            kind: kind.into(),
+            name: name.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn missing_reference_is_reported() {
+        let out = ArchitectOutput {
+            world_title: "t".into(),
+            logline: "l".into(),
+            entities: vec![seed("linzhao", "character", "林昭")],
+            relations: vec![RelationSeed {
+                src: "linzhao".into(),
+                dst: "ghost".into(),
+                kind: "rival".into(),
+                ..Default::default()
+            }],
+            facts: vec![],
+            hooks: vec![],
+        };
+        let err = validate_architect_refs(&out).unwrap_err();
+        assert!(matches!(err, AgentError::MissingEntity(_)));
+    }
+
+    #[test]
+    fn name_can_stand_in_for_key() {
+        let out = ArchitectOutput {
+            world_title: "t".into(),
+            logline: "l".into(),
+            entities: vec![seed("linzhao", "character", "林昭")],
+            relations: vec![],
+            facts: vec![FactSeed {
+                subject: "林昭".into(),
+                predicate: "身份".into(),
+                object: "抄写员".into(),
+                fact_type: "canon".into(),
+                locked: true,
+            }],
+            hooks: vec![],
+        };
+        assert!(validate_architect_refs(&out).is_ok());
+    }
+}

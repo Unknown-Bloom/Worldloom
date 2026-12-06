@@ -1,0 +1,107 @@
+# 实现决策记录
+
+记录实现阶段对 PLAN 的偏离、以及计划里没写但必须现在定的技术选择。
+每条都要能回答"为什么不按原计划"。
+
+- 状态层：见 [`ARCHITECTURE.md`](ARCHITECTURE.md) §8（D1–D8）
+- 引擎与调度：E1–E5
+- 导入与切章：I1–I2
+- 应用层：A1–A6
+
+---
+
+## 一、状态层
+
+见 [`ARCHITECTURE.md`](ARCHITECTURE.md) §8（D1–D8），此处不重复。
+
+---
+
+## 二、引擎与调度
+
+### E1 · 幻觉引用：丢弃并记录，而不是让整章失败
+
+`apply_delta` 严格校验引用，任何不存在的实体都会让 delta 被拒。这在状态层是对的——
+状态层不该替调用方猜。但接上真实模型后，Archivist 常给出"上一章才出现、本章尚未入库"的
+实体名，整章因此回滚，代价过大。
+
+处理放在 `wl-engine::map::sanitize`：在 delta 进入状态层之前，丢掉指向不存在实体的
+关系与事实、丢掉未知的 hook 操作，并以上报日志的方式记录丢弃数量。
+摘要里混进一个不存在的人名时，只把那个名字剔掉，不废掉整段摘要。
+
+**界线**：只丢"引用不存在"，不动数值、不补默认值。真正越界的数值仍由状态层拒绝。
+
+### E2 · 问题 id 必须带章节前缀
+
+Judge 生成的 id 是 `iss_{seq}_{code}`，逐章自增，跨章必撞。
+`namespace_issues(chapter_id, issues)` 统一加章节前缀；写入用
+`replace_issues_for_chapter`（同事务内先删后插）——
+重写一章后，旧问题不能残留在库里冒充新问题。
+
+### E3 · 任一 Actor 失败即整拍失败
+
+`join_all` 里只要有一个 Actor 返回 `Err`，本拍直接失败。
+缺一个角色的意图，Arbiter 会替它编一个——那比失败更糟。
+
+### E4 · 骰子先算，Arbiter 只能叙述
+
+`roll(seed, chapter, check)` 用确定性 LCG，不依赖系统随机源。
+同一存档重跑同一章，结果必须一致，否则"回到上一章重写"这个功能不成立。
+
+### E5 · 成本预算默认不设上限
+
+`budget_cny = 0.0` 表示不限。真实用户第一次使用时不知道一章要花多少钱，
+先让它跑完并记账，再让用户按自己的账本设上限。
+
+---
+
+## 三、导入与切章
+
+### I1 · 短章阈值自适应，而不是硬编码小阈值
+
+`min_chapter_chars` 默认 800。真实长篇（每章 2000+ 字）需要这个下限去补掉零星的
+几十字残章；但如果用户的书本来就是短章集（每章四五百字），按 800 贪心合并会把
+**整本书压成一章**——早期演示稿就踩了这个坑。
+
+`effective_threshold`：全书 ≥3 章且字数中位数低于阈值时，把阈值降到中位数，
+并明确告警"按 N 字适配"。合并另有"单章不超过三倍阈值"的上限兜底。
+
+### I2 · 切分告警要出现在界面上
+
+告警原先只在 CLI 打印，前端 `ImportPreview` 类型里根本没有 `warnings` 字段。
+已补：类型、导入页第二步的赭色提示条、演示数据。
+
+---
+
+## 四、应用层
+
+### A1 · 明文 HTTP 在 release 也允许
+
+应用要连的模型可能就在 `127.0.0.1:11434`（Ollama），也可能是局域网里另一台机器。
+默认 `usesCleartextTraffic=false` 会让"自己家的模型"直接连不上。
+选择放开明文，而不是要求用户给自己的本机服务配 HTTPS。
+
+### A2 · 发布签名走 `keystore.properties`，不入库
+
+`src-tauri/gen/android/keystore.properties` 与 `keystore/` 已加入 `.gitignore`。
+文件缺失时构建回落为不签名，保证没有密钥的机器仍能出 debug 包。
+
+### A3 · Android 依赖走国内镜像
+
+本机到 `repo.maven.apache.org` / `plugins.gradle.org` 的 TLS 握手会被中断。
+`~/.gradle/init.gradle` 把阿里云镜像排在 `pluginManagement`、`buildscript`、
+`allprojects` 三处仓库的最前面——只配其中一处不够，AGP 与 kotlin 插件的 classpath
+解析走的是 `buildscript` 那一份。
+
+### A4 · 构建只出一个 ABI
+
+交付用 `--target aarch64`：armeabi-v7a 用户已极少，四个 ABI 会让构建时间和包体翻几倍。
+需要时再去掉该参数出 universal 包。
+
+### A5 · 控制台的"待命"文案要跟着数据走
+
+原先固定写"Showrunner 尚未选拍"，哪怕已经写完五章。改为按章节数与节拍卡推导。
+
+### A6 · 失败必须冒泡到界面
+
+`generate` 与 `import` 两条任务链都会 `emit("job://error")`，前端 `Console`/`Import`
+均已监听：否则模型报错时进度条停在半途，用户只会以为"它还在写"。

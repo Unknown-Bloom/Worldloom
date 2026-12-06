@@ -1,0 +1,14 @@
+[package]
+name = "wl-ingest"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "织界导入层：编码识别、docx/epub/txt/md 解析、切章"
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+regex.workspace = true
+encoding_rs.workspace = true
+zip.workspace = true
+quick-xml.workspace = true

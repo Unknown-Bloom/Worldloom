@@ -1,0 +1,18 @@
+[package]
+name = "wl-llm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "织界模型层：Provider 抽象、OpenAI 兼容、契约校验、自愈、计费"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+async-trait.workspace = true
+futures.workspace = true
+tracing.workspace = true
+# 仅用于 JSON Schema 子集的 `pattern` 关键字校验；工作区已有该依赖。
+regex.workspace = true

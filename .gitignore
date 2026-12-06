@@ -1,0 +1,20 @@
+target/
+node_modules/
+dist/
+.DS_Store
+*.db
+*.db-wal
+*.db-shm
+
+# 安卓签名：口令不入库
+src-tauri/gen/android/keystore.properties
+src-tauri/gen/android/keystore/
+*.jks
+
+# 生成的 Android 工程里只保留源码与配置，构建产物不入库
+src-tauri/gen/android/.gradle/
+src-tauri/gen/android/build/
+src-tauri/gen/android/app/build/
+src-tauri/gen/android/buildSrc/build/
+src-tauri/gen/android/local.properties
+src-tauri/gen/android/app/src/main/jniLibs/

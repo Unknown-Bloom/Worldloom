@@ -1,0 +1,23 @@
+[package]
+name = "worldloom-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "织界无头命令行：导入、生成、稽核、演示"
+
+[[bin]]
+name = "wl"
+path = "src/main.rs"
+
+[dependencies]
+wl-core.workspace = true
+wl-store.workspace = true
+wl-agents.workspace = true
+wl-engine.workspace = true
+wl-llm.workspace = true
+wl-text.workspace = true
+wl-ingest.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+chrono.workspace = true

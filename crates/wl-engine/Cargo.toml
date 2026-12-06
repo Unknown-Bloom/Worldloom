@@ -1,0 +1,22 @@
+[package]
+name = "wl-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "织界引擎：一拍调度、断点续跑、预算与事件"
+
+[dependencies]
+wl-core.workspace = true
+wl-store.workspace = true
+wl-agents.workspace = true
+wl-llm.workspace = true
+wl-text.workspace = true
+wl-ingest.workspace = true
+blake3.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+futures.workspace = true
+chrono.workspace = true
+uuid.workspace = true

@@ -1,0 +1,106 @@
+//! 世界（书架条目）仓储。
+//!
+//! `worlds` 表多存一列 `last_applied_chapter`（`World` 结构体本身没有这个字段）：
+//! 它是状态层的“已应用末章”，`load_state` 从这里读，`save_state` 在这里写。
+//! 选它而非 `max(chapter_summaries.chapter)` 推导，是因为状态可以在无摘要时推进
+//! （摘要由 Archivist 抽取，可能缺失），列值才是权威。
+
+use crate::db::Db;
+use crate::error::StoreError;
+use crate::util;
+use rusqlite::{params, OptionalExtension, Row};
+use wl_core::World;
+
+fn row_to_world(row: &Row<'_>) -> rusqlite::Result<World> {
+    Ok(World {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        premise: row.get(2)?,
+        genre: row.get(3)?,
+        tone: row.get(4)?,
+        entry_mode: util::parse_enum(row.get(5)?)?,
+        canon_rules: util::parse_json(row.get(6)?)?,
+        config: util::parse_json(row.get(7)?)?,
+        created_at: row.get(8)?,
+    })
+}
+
+const SELECT_WORLD: &str =
+    "SELECT id,title,premise,genre,tone,entry_mode,canon_rules,config,created_at FROM worlds";
+
+impl Db {
+    /// 新建世界。`last_applied_chapter` 初始化为 0（空状态）。
+    pub fn create_world(&self, w: &World) -> Result<(), StoreError> {
+        let conn = self.conn()?;
+        conn.execute(
+            "INSERT INTO worlds
+               (id,title,premise,genre,tone,entry_mode,canon_rules,config,created_at,updated_at,last_applied_chapter)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?9,0)",
+            params![
+                w.id,
+                w.title,
+                w.premise,
+                w.genre,
+                w.tone,
+                util::enum_str(&w.entry_mode)?,
+                util::json_str(&w.canon_rules)?,
+                util::json_str(&w.config)?,
+                w.created_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// 列出全部世界（按创建时间、id 稳定排序）。
+    pub fn list_worlds(&self) -> Result<Vec<World>, StoreError> {
+        let conn = self.conn()?;
+        let sql = format!("{SELECT_WORLD} ORDER BY created_at, id");
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map([], row_to_world)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// 按 id 取世界。
+    pub fn get_world(&self, id: &str) -> Result<Option<World>, StoreError> {
+        let conn = self.conn()?;
+        let sql = format!("{SELECT_WORLD} WHERE id = ?1");
+        Ok(conn.query_row(&sql, params![id], row_to_world).optional()?)
+    }
+
+    /// 删除世界，**显式逐表清理**该 world 的所有行，最后删 `worlds` 本体。
+    ///
+    /// 不依赖外键 `ON DELETE CASCADE`：Android 上行为更可控（不受 `foreign_keys`
+    /// pragma 状态影响），且删除范围一目了然、便于审计。`settings` 是全局键值表，不删。
+    pub fn delete_world(&self, id: &str) -> Result<(), StoreError> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction()?;
+        const CHILD_TABLES: &[&str] = &[
+            "entities",
+            "relations",
+            "facts",
+            "hooks",
+            "chapter_summaries",
+            "chapters",
+            "setting_changes",
+            "snapshots",
+            "issues",
+            "agent_runs",
+            "style_profiles",
+            "import_jobs",
+            "manuscript_chapters",
+        ];
+        for table in CHILD_TABLES {
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE world_id = ?1"),
+                params![id],
+            )?;
+        }
+        tx.execute("DELETE FROM worlds WHERE id = ?1", params![id])?;
+        tx.commit()?;
+        Ok(())
+    }
+}
