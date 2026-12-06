@@ -42,6 +42,11 @@ def api(session: requests.Session, method: str, url: str, **kwargs) -> requests.
     for attempt in range(6):
         resp = session.request(method, url, timeout=90, **kwargs)
         if resp.status_code < 400:
+            # 代理偶尔会返回 200 + 空响应/HTML，当成成功会在后面 json() 炸掉。
+            if resp.text.strip() and "json" not in resp.headers.get("content-type", ""):
+                last = f"{method} {url} -> 非 JSON 响应"
+                time.sleep(1.5 * (attempt + 1))
+                continue
             return resp
         last = f"{method} {url} -> {resp.status_code}: {resp.text[:300]}"
         if resp.status_code in (403, 429, 500, 502, 503, 504):
@@ -194,7 +199,17 @@ def main() -> int:
 
     head = git_str("rev-parse", "HEAD")
     remote_tip, remote_tree = None, None
-    resp = session.get(f"{api_root}/repos/{slug}/git/ref/heads/{branch}", timeout=30)
+    resp = None
+    for attempt in range(8):
+        try:
+            resp = session.get(f"{api_root}/repos/{slug}/git/ref/heads/{branch}", timeout=30)
+            if resp.status_code not in (500, 502, 503, 504):
+                break
+        except requests.RequestException:
+            pass
+        time.sleep(1.5 * (attempt + 1))
+    if resp is None:
+        raise SystemExit("读取远端分支超时")
     if resp.status_code == 200:
         remote_tip = resp.json()["object"]["sha"]
         detail = api(session, "GET", f"{api_root}/repos/{slug}/git/commits/{remote_tip}")
