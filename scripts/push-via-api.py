@@ -163,6 +163,9 @@ def seed_empty(session, api_root, repo, branch) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--base", help="从该提交之后开始推（默认取远端当前指向）")
+    parser.add_argument(
+        "--from-root", action="store_true", help="忽略远端，从根提交重建整条历史（强制覆盖）"
+    )
     parser.add_argument("--branch", default=None)
     parser.add_argument("--remote", default="origin")
     args = parser.parse_args()
@@ -200,7 +203,11 @@ def main() -> int:
         print("远端分支为空")
         seed_empty(session, api_root, slug, branch)
 
-    if args.base:
+    if args.from_root:
+        base = None
+        remote_tree = None
+        print("从根提交重建整条历史")
+    elif args.base:
         base = git_str("rev-parse", args.base)
     elif remote_tip and subprocess.run(
         ["git", "cat-file", "-e", remote_tip], capture_output=True
@@ -227,8 +234,15 @@ def main() -> int:
 
     print(f"仓库 {slug}｜分支 {branch}｜待推 {len(commits)} 个提交")
 
-    base_tree = remote_tree
-    parent = base if base else None
+    # 父提交必须是远端已有的对象：本地提交经 API 重建后 SHA 与远端一致，
+    # 但如果本地 base 与远端内容对不上，宁可停下也不覆盖。
+    if base and remote_tip:
+        local_base_tree = git_str("rev-parse", f"{base}^{{tree}}")
+        if local_base_tree != remote_tree:
+            raise SystemExit("本地 base 与远端内容不一致，拒绝推送")
+
+    base_tree = remote_tree if base else None
+    parent = remote_tip if base else None
     for idx, rev in enumerate(commits, 1):
         changed, deleted = diff_paths(base if idx == 1 else commits[idx - 2], rev)
         index = tree_map(rev)
