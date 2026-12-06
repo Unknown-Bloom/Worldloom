@@ -5,21 +5,54 @@ on:
     branches: [main]
   workflow_dispatch:
 
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+
+      # setup-node 的 cache: pnpm 会调用 pnpm 取缓存路径，
+      # 所以 pnpm 必须先就位，否则这一步直接失败。
+      - uses: pnpm/action-setup@v4
         with:
-          workspaces: .
+          version: 12
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+
+      # src-tauri 是工作区成员，cargo test/clippy --workspace 会编译它，
+      # 需要 GTK/WebKit 的开发库。
+      - name: Install Tauri system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf
+
       - run: pnpm install --frozen-lockfile
+
+      # tauri::generate_context! 在编译期读取 frontendDist，
+      # dist 不存在会直接编译失败，所以要先构建前端。
+      - run: pnpm build
+
       - run: pnpm check
       - run: cargo test --workspace
       - run: cargo clippy --workspace --all-targets -- -D warnings
@@ -29,6 +62,10 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
 
       - uses: actions/setup-node@v4
         with:
@@ -43,22 +80,24 @@ jobs:
         with:
           workspaces: .
 
+      # AGP 9.5 与 Gradle 9.9 都要求 JDK 17 以上，用 21 最稳。
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
+          java-version: 21
 
       - uses: android-actions/setup-android@v3
 
-      # Tauri 2.13 生成 compileSdk 37；NDK 版本必须与生成的工程一致。
+      # Tauri 2.13 生成的工程用 compileSdk 37；NDK 版本必须与生成的工程一致。
       - name: Install SDK platform and NDK
         run: |
+          yes | sdkmanager --licenses > /dev/null || true
           sdkmanager --install "platforms;android-37.0" "build-tools;37.0.0" "ndk;27.2.12479018"
           echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
-      - name: Install frontend deps
-        run: pnpm install --frozen-lockfile
+      - run: pnpm install --frozen-lockfile
 
+      # gen/android 已入库，init 只补齐缺失文件，不会覆盖已有配置。
       - name: Init Android project
         run: pnpm tauri android init --ci
 
