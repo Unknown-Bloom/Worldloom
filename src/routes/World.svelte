@@ -1,4 +1,10 @@
 <script lang="ts">
+  /** 第 0 章是导入基线，不是"序章"；显示成"第 0 章登场"只会让人困惑。 */
+  function debut(idx: number): string {
+    if (!idx || idx <= 0) return '导入时已在场';
+    return `第 ${idx} 章登场`;
+  }
+
   import { onMount } from 'svelte';
   import type {
     Entity,
@@ -209,7 +215,7 @@
                     >
                       <div class="entity-top">
                         <h3 class="entity-name">{entity.name}</h3>
-                        <span class="entity-chapter">第 {entity.firstAppearanceChapter} 章登场</span>
+                        <span class="entity-chapter">{debut(entity.firstAppearanceChapter)}</span>
                       </div>
                       <p class="entity-line clamp-2">{entity.oneLiner}</p>
                       {#if entity.aliases.length > 0}

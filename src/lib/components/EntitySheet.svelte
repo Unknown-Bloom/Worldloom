@@ -40,7 +40,9 @@
     </div>
     <div>
       <span class="meta-label">首次登场</span>
-      <span class="meta-value">第 {entity.firstAppearanceChapter} 章</span>
+      <span class="meta-value">
+        {entity.firstAppearanceChapter > 0 ? `第 ${entity.firstAppearanceChapter} 章` : '导入基线'}
+      </span>
     </div>
     <div>
       <span class="meta-label">来源</span>

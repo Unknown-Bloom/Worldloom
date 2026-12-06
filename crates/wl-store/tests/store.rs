@@ -581,7 +581,8 @@ fn stats_counts_correctly() {
 
     let s = db.stats("w1").unwrap();
     assert_eq!(s.entities, 2);
-    assert_eq!(s.facts, 2);
+    // 夹具里有一条已失效事实：统计口径只数当前成立的，和事实列表保持一致。
+    assert_eq!(s.facts, 1);
     assert_eq!(s.hooks, 2);
     assert_eq!(s.chapters, 2);
     assert_eq!(s.issues, 1);

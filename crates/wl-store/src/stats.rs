@@ -1,7 +1,10 @@
 //! 世界统计聚合。
 //!
-//! 全部走 `COUNT` / `SUM` 聚合，避免把大表拉进 Rust 再计数。`facts` 统计包含历史
-//! （已失效）事实总数——它反映“世界积累的知识量”，与 `active_facts` 的语义不同。
+//! 全部走 `COUNT` / `SUM` 聚合，避免把大表拉进 Rust 再计数。
+//!
+//! `facts` 只数**当前成立**的事实（`valid_until_chapter IS NULL`）：它紧挨着事实列表显示，
+//! 若把已失效的历史算进去，数字会和下面列出的条目对不上，用户只会认为统计坏了。
+//! 需要“世界累计积累了多少知识”时，另开字段，别复用这个口径。
 
 use crate::db::Db;
 use crate::error::StoreError;
@@ -23,7 +26,7 @@ impl Db {
         )?;
         let facts = scalar_i64(
             &conn,
-            "SELECT COUNT(*) FROM facts WHERE world_id = ?1",
+            "SELECT COUNT(*) FROM facts WHERE world_id = ?1 AND valid_until_chapter IS NULL",
             world_id,
         )?;
         let hooks = scalar_i64(
