@@ -1,3 +1,5 @@
+@file:Suppress("DEPRECATION") // 工程仍用旧 DSL（android.newDsl=false），只能用 BaseExtension
+
 buildscript {
     repositories {
         google()
