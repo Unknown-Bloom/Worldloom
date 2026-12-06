@@ -18,3 +18,7 @@ src-tauri/gen/android/app/build/
 src-tauri/gen/android/buildSrc/build/
 src-tauri/gen/android/local.properties
 src-tauri/gen/android/app/src/main/jniLibs/
+
+# Python 缓存（推送脚本用）
+__pycache__/
+*.pyc
