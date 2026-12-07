@@ -195,7 +195,7 @@
     <section class="tab-body">
       {#if tab === 'entities'}
         {#if groups.length === 0}
-          <Empty line="世界还没有长出自己的角色。" hint="让 Architect 跑一拍，或导入已有稿子。" />
+          <Empty line="世界还没有长出自己的角色。" hint="点「开写第一章」时会先让 Architect 造世界；也可以导入已有稿子。" />
         {:else}
           {#each groups as group (group.key)}
             <div class="entity-group">

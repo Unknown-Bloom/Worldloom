@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use serde_json::json;
 use wl_agents::{AgentCtx, ArbiterOutput, AuditRequest, DiceRoll, WriterOutput};
-use wl_core::{Chapter, ChapterStatus, Issue, Origin, Severity};
+use wl_core::{Chapter, ChapterStatus, EntryMode, Issue, Origin, Severity, World, WorldState};
 use wl_llm::LlmProvider;
 use wl_store::{AgentRun, Db};
 
@@ -142,6 +142,111 @@ impl<'a, 'b> Ticker<'a, 'b> {
             });
         }
     }
+
+    /// 把这一拍的节拍记进 `worlds.config.last_beat`。
+    ///
+    /// 一拍可能在闸门、预算或错误处停下，此时还没有章节可以反推节拍；
+    /// 不落库的话控制台会一直显示「Showrunner 尚未运行」，与日志里的「完成」自相矛盾。
+    fn remember_beat(&self, beat: &wl_agents::Beat) {
+        let Ok(Some(mut world)) = self.deps.db.get_world(&self.world_id) else {
+            return;
+        };
+        if !world.config.is_object() {
+            world.config = json!({});
+        }
+        match serde_json::to_value(beat) {
+            Ok(value) => world.config["last_beat"] = value,
+            Err(err) => {
+                tracing::warn!("节拍序列化失败：{err}");
+                return;
+            }
+        }
+        if let Err(err) = self
+            .deps
+            .db
+            .update_world_config(&self.world_id, &world.config)
+        {
+            tracing::warn!("节拍落库失败：{err}");
+        }
+    }
+}
+
+/// 从零开始的世界还没有骨架：先让 Architect 造世界。
+///
+/// 这一步以前只存在于测试里（`architect` 在生产代码里从未被调用），于是新建世界
+/// 的第一次「开始」必然在 Showrunner 之后撞上「需要尚未登场的角色」而暂停 ——
+/// 用户看到的是「Agent 跑完却什么都没发生」。
+async fn seed_scratch_world(
+    ticker: &mut Ticker<'_, '_>,
+    state: &mut WorldState,
+    world: &World,
+    guidance: &str,
+) -> Result<(), EngineError> {
+    if !state.entities.is_empty() || world.entry_mode != EntryMode::Scratch {
+        return Ok(());
+    }
+    ticker.deps.sink.emit(EngineEvent::Progress {
+        stage: "architect".into(),
+        progress: 0.02,
+        message: "从一句设定长出世界骨架".into(),
+        cost_cny: ticker.cost,
+    });
+    let premise = if world.premise.trim().is_empty() {
+        guidance
+    } else {
+        world.premise.as_str()
+    };
+    let out = wl_agents::architect(&ticker.ctx, premise, &world.genre, &world.tone).await?;
+    ticker.flush();
+
+    let extract = architect_as_import(&out);
+    let seeded =
+        wl_agents::build_baseline_scoped(world, &extract, None, wl_core::Origin::Generated)?;
+    ticker.deps.db.save_state(&seeded)?;
+    let (entities, facts, hooks) = (
+        seeded.entities.len(),
+        seeded.facts.len(),
+        seeded.hooks.len(),
+    );
+    *state = seeded;
+
+    ticker.deps.sink.emit(EngineEvent::Progress {
+        stage: "architect".into(),
+        progress: 0.08,
+        message: format!("世界成形：{entities} 个实体、{facts} 条事实、{hooks} 个伏笔"),
+        cost_cny: ticker.cost,
+    });
+    Ok(())
+}
+
+/// `ArchitectOutput` 与导入抽取的形状基本一致，转换后复用同一条基线落库路径。
+fn architect_as_import(out: &wl_agents::ArchitectOutput) -> wl_agents::ImportOutput {
+    wl_agents::ImportOutput {
+        entities: out.entities.clone(),
+        facts: out
+            .facts
+            .iter()
+            .map(|f| wl_agents::ImportFact {
+                subject: f.subject.clone(),
+                predicate: f.predicate.clone(),
+                object: f.object.clone(),
+                chapter: 0,
+                fact_type: f.fact_type.clone(),
+                confidence: 1.0,
+            })
+            .collect(),
+        relations: out.relations.clone(),
+        hooks: out
+            .hooks
+            .iter()
+            .map(|h| wl_agents::ImportHook {
+                title: h.title.clone(),
+                kind: h.kind.clone(),
+                start_chapter: 0,
+                expected_payoff: h.expected_payoff.clone(),
+            })
+            .collect(),
+    }
 }
 
 /// Issue id 只有 `iss_{seq}_{code}`，跨章会撞。入库前加章节前缀。
@@ -158,6 +263,8 @@ pub async fn run(deps: EngineDeps<'_>, opts: RunOptions) -> Result<RunReport, En
         .ok_or_else(|| EngineError::WorldNotFound(opts.world_id.clone()))?;
     let mut state = deps.db.load_state(&opts.world_id)?;
     let mut ticker = Ticker::new(&deps, opts.world_id.clone()).with_budget(opts.budget_cny);
+    // 从零开始的世界：第一次跑之前先把骨架造出来。
+    seed_scratch_world(&mut ticker, &mut state, &world, &opts.guidance).await?;
 
     let mut created = Vec::new();
     let mut issue_total = 0usize;
@@ -194,6 +301,8 @@ pub async fn run(deps: EngineDeps<'_>, opts: RunOptions) -> Result<RunReport, En
                 .await?;
         ticker.flush();
         let beat = show.beat;
+        // 先落库：下面任何一步停下，控制台都能看到这一拍要写什么。
+        ticker.remember_beat(&beat);
 
         // 自治闸门：半自动在“需要新主要角色”处停下
         let unknown_cast: Vec<String> = beat
@@ -202,8 +311,24 @@ pub async fn run(deps: EngineDeps<'_>, opts: RunOptions) -> Result<RunReport, En
             .filter(|id| !state.entities.iter().any(|e| &e.id == *id))
             .cloned()
             .collect();
-        if opts.autonomy == Autonomy::Semi && !unknown_cast.is_empty() {
-            let reason = format!("节拍需要尚未登场的角色：{}", unknown_cast.join("、"));
+        if !unknown_cast.is_empty() && opts.autonomy != Autonomy::Auto {
+            let known: Vec<&str> = state
+                .entities
+                .iter()
+                .map(|e| e.name.as_str())
+                .take(6)
+                .collect();
+            let reason = format!(
+                "节拍需要尚未登场的角色：{}。世界现有：{}。\
+                 把自治档调到「全自动」会让 Showrunner 换用已有角色继续写；\
+                 也可以先在「世界」页补齐角色。",
+                unknown_cast.join("、"),
+                if known.is_empty() {
+                    "（空）".to_string()
+                } else {
+                    known.join("、")
+                }
+            );
             deps.sink.emit(EngineEvent::Paused {
                 reason: reason.clone(),
                 chapter: chapter_idx,
@@ -215,6 +340,14 @@ pub async fn run(deps: EngineDeps<'_>, opts: RunOptions) -> Result<RunReport, En
                 paused: Some(reason),
             });
         }
+        // 全自动：节拍提到的陌生角色直接忽略，不阻断这一拍。
+        let beat = if unknown_cast.is_empty() {
+            beat
+        } else {
+            let mut trimmed = beat;
+            trimmed.cast.retain(|id| !unknown_cast.contains(id));
+            trimmed
+        };
 
         // Actor：互相隔离，只给各自的角色卡与公开事件
         deps.sink.emit(EngineEvent::Progress {

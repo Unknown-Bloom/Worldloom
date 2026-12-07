@@ -381,11 +381,14 @@ fn latest_snapshot_picks_max_chapter() {
 }
 
 #[test]
-fn chapter_unique_world_idx_conflict() {
+fn chapter_same_world_idx_is_overwritten() {
     let db = setup();
     db.insert_chapter(&make_chapter("ch_1", 1, "正文")).unwrap();
-    let err = db.insert_chapter(&make_chapter("ch_1b", 1, "另一正文"));
-    assert!(err.is_err(), "同 world 同 idx 应冲突");
+    // 断点续跑会重写同一章：章节先落库、随后状态保存失败时，重跑不该撞唯一约束。
+    db.insert_chapter(&make_chapter("ch_1b", 1, "另一正文"))
+        .unwrap();
+    let loaded = db.get_chapter("ch_1").unwrap().unwrap();
+    assert_eq!(loaded.body_md, "另一正文");
 }
 
 #[test]

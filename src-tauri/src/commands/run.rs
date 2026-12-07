@@ -219,15 +219,56 @@ pub fn job_status(state: State<'_, AppState>, job_id: String) -> Option<JobInfo>
 pub fn console_state(state: State<'_, AppState>, world_id: String) -> Result<Value, AppError> {
     let metas = state.db.list_chapter_metas(&world_id)?;
     let last = metas.iter().max_by_key(|c| c.idx);
+    let next_idx = last.map(|c| c.idx + 1).unwrap_or(1);
 
+    // 节拍优先读引擎落库的那份：一拍可能在闸门/预算处停下，此时没有章节可反推，
+    // 只靠 outline 会一直显示「Showrunner 尚未运行」。
     let mut beat = json!({
-        "idx": 1,
+        "idx": next_idx,
         "goal": "等待第一次选拍。",
         "tension": "中",
         "focus": [],
         "note": "Showrunner 尚未运行。"
     });
-    if let Some(m) = last {
+    let world = state.db.get_world(&world_id)?;
+    if let Some(raw) = world.as_ref().and_then(|w| w.config.get("last_beat")) {
+        let names: std::collections::HashMap<String, String> = state
+            .db
+            .load_state(&world_id)
+            .map(|s| {
+                s.entities
+                    .into_iter()
+                    .map(|e| (e.id, e.name))
+                    .collect::<std::collections::HashMap<_, _>>()
+            })
+            .unwrap_or_default();
+        let focus: Vec<String> = raw
+            .get("cast")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str())
+                    .map(|id| names.get(id).cloned().unwrap_or_else(|| id.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let note = ["conflict", "turn"]
+            .iter()
+            .filter_map(|k| raw.get(*k).and_then(|v| v.as_str()))
+            .collect::<Vec<_>>()
+            .join(" → ");
+        beat = json!({
+            "idx": next_idx,
+            "goal": raw.get("chapter_goal").cloned().unwrap_or(json!("")),
+            "tension": if raw.get("stakes").and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty()) {
+                "高"
+            } else {
+                "中"
+            },
+            "focus": focus,
+            "note": note,
+        });
+    } else if let Some(m) = last {
         if let Some(ch) = state.db.get_chapter(&m.id)? {
             let o = &ch.outline;
             if o.get("chapter_goal").is_some() {

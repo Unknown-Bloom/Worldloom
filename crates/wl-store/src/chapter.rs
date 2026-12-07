@@ -31,12 +31,24 @@ fn row_to_chapter(row: &Row<'_>) -> rusqlite::Result<Chapter> {
 
 impl Db {
     /// 插入一章。`(world_id, idx)` 冲突时由 SQLite 返回唯一约束错误。
+    /// 写入章节。同一 `(world_id, idx)` 重复写入即覆盖。
+    ///
+    /// 断点续跑时这一章可能已经落过库（比如章节写进去了、随后的状态保存失败），
+    /// 再跑一次必须能原地重写，而不是撞 `UNIQUE(world_id, idx)` 卡死整个任务。
     pub fn insert_chapter(&self, ch: &Chapter) -> Result<(), StoreError> {
         let conn = self.conn()?;
         conn.execute(
             "INSERT INTO chapters
                (id,world_id,idx,title,outline,body_md,word_count,content_hash,status,origin,created_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+             ON CONFLICT(world_id, idx) DO UPDATE SET
+               title = excluded.title,
+               outline = excluded.outline,
+               body_md = excluded.body_md,
+               word_count = excluded.word_count,
+               content_hash = excluded.content_hash,
+               status = excluded.status,
+               origin = excluded.origin",
             params![
                 ch.id,
                 ch.world_id,

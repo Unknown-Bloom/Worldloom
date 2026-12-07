@@ -71,6 +71,24 @@ impl Db {
         Ok(conn.query_row(&sql, params![id], row_to_world).optional()?)
     }
 
+    /// 覆写世界的 `config`（合并由调用方负责）。
+    ///
+    /// 目前只有一个用途：存上一次 Showrunner 给出的节拍。一拍可能因为闸门、
+    /// 预算或错误停在半路，此时还没有章节可以反推节拍，控制台只能靠这份记录
+    /// 说明「下一拍要写什么」。
+    pub fn update_world_config(
+        &self,
+        world_id: &str,
+        config: &serde_json::Value,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn()?;
+        conn.execute(
+            "UPDATE worlds SET config = ?1, updated_at = ?2 WHERE id = ?3",
+            params![util::json_str(config)?, util::now_rfc3339(), world_id],
+        )?;
+        Ok(())
+    }
+
     /// 删除世界，**显式逐表清理**该 world 的所有行，最后删 `worlds` 本体。
     ///
     /// 不依赖外键 `ON DELETE CASCADE`：Android 上行为更可控（不受 `foreign_keys`

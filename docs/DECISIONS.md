@@ -210,3 +210,37 @@ content-type: application/json
 
 顺带核对官方文档：`thinking: {"type": "disabled"}` 与 `max_tokens` 都还在，模型只有
 `deepseek-flash` / `deepseek-v4-pro`；`frequency_penalty` / `presence_penalty` 已废弃，我们没发。
+
+### A18 · 「Agent 跑完却什么都没发生」：开局链根本没接
+
+新建世界只写一行 `worlds` 记录，`architect` 与 `casting` 在生产代码里**从未被调用**
+（只有单元测试调）。于是第一次「开始」时世界是空壳：
+
+1. Showrunner 面对空状态硬编节拍，`cast` 里全是 `char_xxx`；
+2. 半自动闸门发现这些角色不存在 → 立刻暂停；
+3. 暂停时 beat 没落库，控制台从章节 outline 反推节拍，反推不到就显示
+   「Showrunner 尚未运行」—— 与日志里三个 Agent 都「完成」正好矛盾。
+
+修三处：
+
+- `run()` 进循环前先 `seed_scratch_world`：`entry_mode == scratch` 且实体为空时跑
+  Architect，转成 `ImportOutput` 复用 `build_baseline` 落库（起点为零，`last_applied_chapter = 0`）。
+- Showrunner 一返回就写 `worlds.config.last_beat`，暂停也有「下一拍要写什么」可看；
+  `console_state` 优先读它，章节 outline 只作兜底。
+- 闸门只拦「非全自动」；全自动下陌生的 cast 直接剔除，让这一拍先跑起来，
+  理由文案顺带列出世界现有角色。
+
+### A19 · 实体 id 是全局主键，两个世界都造出「林昭」就写不进去
+
+`entities.id TEXT PRIMARY KEY`，而这些 id 由名字派生（`char_linzhao`、`fact_0000`、
+`hook_name_search`）。多世界书架下第二个世界必撞，报 `UNIQUE constraint failed`。
+
+SQLite 改不了主键，加 v2 迁移重建四张表（entities / relations / facts / hooks），
+主键改成 `(world_id, id)`，数据原样搬过去。曾试图在 id 后缀里加世界命名空间绕开，
+但那会让 `advance` 引用的伏笔 id 和 `open` 的不一致 —— 隔离该由主键负责，不该污染语义层。
+
+### A20 · 章节落库要能原地重写
+
+`insert_chapter` 原来是纯 INSERT，而引擎的顺序是「先插章节、再存状态」。状态保存失败
+（比如上面的主键冲突）后重跑，同一章会撞 `UNIQUE(world_id, idx)`，任务再也推不动。
+改成 `ON CONFLICT(world_id, idx) DO UPDATE`：断点续跑重写这一章，而不是卡死。

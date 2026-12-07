@@ -15,7 +15,9 @@
 //! - 快照 blob 用 JSON TEXT 而非 BLOB，便于 `sqlite3` 直接查看与调试；`state_hash` 单列冗余校验。
 
 /// 迁移脚本列表。只追加、不改历史项（否则已升级的库会与脚本不一致）。
-pub(crate) const MIGRATIONS: &[&str] = &[/* v1：全部核心表 */ r#"
+pub(crate) const MIGRATIONS: &[&str] = &[
+    /* v1：全部核心表 */
+    r#"
 CREATE TABLE IF NOT EXISTS worlds (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
@@ -226,4 +228,102 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_manuscript_world_idx ON manuscript_chapters
 
 -- 检索：中文不分词，由 wl-text 把相邻双字用空格拼成 token 后写入 tokens 列。
 CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(tokens, world_id UNINDEXED, tokenize='unicode61');
-"#];
+"#,
+    /* v2：实体/关系/事实/伏笔的 id 只在世界内唯一。
+     *
+     * v1 里 `id TEXT PRIMARY KEY` 是全局唯一的，而这些 id 由名字派生
+     * （`char_linzhao`、`fact_0000`、`hook_name_search`）——两个世界都造出「林昭」，
+     * 第二个世界就写不进去（`UNIQUE constraint failed: entities.id`）。
+     * SQLite 改不了主键，只能重建表；数据原样搬过去。 */
+    r#"
+CREATE TABLE entities_v2 (
+    id TEXT NOT NULL,
+    world_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    aliases TEXT NOT NULL DEFAULT '[]',
+    one_liner TEXT NOT NULL DEFAULT '',
+    sheet TEXT NOT NULL DEFAULT '{}',
+    origin TEXT NOT NULL,
+    status TEXT NOT NULL,
+    first_appearance_chapter INTEGER,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (world_id, id)
+);
+INSERT INTO entities_v2
+SELECT id,world_id,kind,name,aliases,one_liner,sheet,origin,status,first_appearance_chapter,updated_at
+FROM entities;
+DROP TABLE entities;
+ALTER TABLE entities_v2 RENAME TO entities;
+CREATE INDEX IF NOT EXISTS ix_entities_world_kind ON entities(world_id, kind);
+
+CREATE TABLE relations_v2 (
+    id TEXT NOT NULL,
+    world_id TEXT NOT NULL,
+    src_id TEXT NOT NULL,
+    dst_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    label TEXT NOT NULL DEFAULT '',
+    strength REAL NOT NULL DEFAULT 0,
+    since_chapter INTEGER,
+    until_chapter INTEGER,
+    note TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (world_id, id)
+);
+INSERT INTO relations_v2
+SELECT id,world_id,src_id,dst_id,kind,label,strength,since_chapter,until_chapter,note
+FROM relations;
+DROP TABLE relations;
+ALTER TABLE relations_v2 RENAME TO relations;
+CREATE INDEX IF NOT EXISTS ix_relations_world ON relations(world_id);
+
+CREATE TABLE facts_v2 (
+    id TEXT NOT NULL,
+    world_id TEXT NOT NULL,
+    subject_id TEXT NOT NULL,
+    predicate TEXT NOT NULL,
+    object_text TEXT NOT NULL,
+    fact_type TEXT NOT NULL,
+    confidence REAL NOT NULL DEFAULT 0,
+    origin TEXT NOT NULL,
+    source_chapter INTEGER NOT NULL,
+    valid_from_chapter INTEGER NOT NULL,
+    valid_until_chapter INTEGER,
+    locked INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (world_id, id)
+);
+INSERT INTO facts_v2
+SELECT id,world_id,subject_id,predicate,object_text,fact_type,confidence,origin,
+       source_chapter,valid_from_chapter,valid_until_chapter,locked,created_at
+FROM facts;
+DROP TABLE facts;
+ALTER TABLE facts_v2 RENAME TO facts;
+CREATE UNIQUE INDEX IF NOT EXISTS ux_fact_active
+    ON facts(world_id, subject_id, predicate) WHERE valid_until_chapter IS NULL;
+CREATE INDEX IF NOT EXISTS ix_facts_world_subject ON facts(world_id, subject_id);
+CREATE INDEX IF NOT EXISTS ix_facts_world_predicate ON facts(world_id, predicate);
+
+CREATE TABLE hooks_v2 (
+    id TEXT NOT NULL,
+    world_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    status TEXT NOT NULL,
+    start_chapter INTEGER NOT NULL,
+    last_advanced_chapter INTEGER NOT NULL,
+    expected_payoff TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    depends_on TEXT NOT NULL DEFAULT '[]',
+    pays_off_in_arc TEXT,
+    PRIMARY KEY (world_id, id)
+);
+INSERT INTO hooks_v2
+SELECT id,world_id,title,kind,status,start_chapter,last_advanced_chapter,
+       expected_payoff,notes,depends_on,pays_off_in_arc
+FROM hooks;
+DROP TABLE hooks;
+ALTER TABLE hooks_v2 RENAME TO hooks;
+CREATE INDEX IF NOT EXISTS ix_hooks_world_status ON hooks(world_id, status);
+"#,
+];

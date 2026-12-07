@@ -110,10 +110,35 @@ pub fn resolve_seed_entities(
 
 /// 构造导入基线状态。
 pub fn build_baseline(world: &World, extract: &ImportOutput) -> Result<WorldState, AgentError> {
-    let (entities, mut lookup, warnings) =
-        resolve_seed_entities(&world.id, &extract.entities, Origin::Imported);
+    build_baseline_scoped(world, extract, None, Origin::Imported)
+}
+
+/// 同 [`build_baseline`]，但可把实体 id 收进命名空间、并指定来源。
+///
+/// `entities.id` 是全局主键，而 `char_linzhao` 这类 id 由角色名决定 —— 两个世界
+/// 都造出「林昭」就会撞库（`UNIQUE constraint failed: entities.id`）。Architect
+/// 路径传 `Some(scope)` 隔开世界，导入路径保持原样（历史数据的 id 不变）。
+pub fn build_baseline_scoped(
+    world: &World,
+    extract: &ImportOutput,
+    scope: Option<&str>,
+    origin: Origin,
+) -> Result<WorldState, AgentError> {
+    let (mut entities, mut lookup, warnings) =
+        resolve_seed_entities(&world.id, &extract.entities, origin);
     for w in &warnings {
         tracing::warn!("{w}");
+    }
+
+    if let Some(scope) = scope {
+        let suffix = format!("_{scope}");
+        for e in &mut entities {
+            e.id.push_str(&suffix);
+        }
+        // 引用全走这张表：先把表里的 id 一起改掉，后面的事实/关系才会指向新 id。
+        for id in lookup.values_mut() {
+            id.push_str(&suffix);
+        }
     }
 
     let last_chapter = extract
@@ -129,6 +154,18 @@ pub fn build_baseline(world: &World, extract: &ImportOutput) -> Result<WorldStat
     let relations = build_relations(&world.id, &extract.relations, &lookup);
     let hooks = build_hooks(&world.id, &extract.hooks, last_chapter);
 
+    // `fact_0000` / `hook_*` 在世界之间也会重名，一并收进命名空间。
+    let (mut facts, mut hooks) = (facts, hooks);
+    if let Some(scope) = scope {
+        let suffix = format!("_{scope}");
+        for f in &mut facts {
+            f.id.push_str(&suffix);
+        }
+        for h in &mut hooks {
+            h.id.push_str(&suffix);
+        }
+    }
+
     let state = WorldState {
         world_id: world.id.clone(),
         last_applied_chapter: last_chapter,
@@ -141,6 +178,16 @@ pub fn build_baseline(world: &World, extract: &ImportOutput) -> Result<WorldStat
     };
 
     wl_core::finalize(state).map_err(|e| AgentError::BadDelta(format!("基线不合法: {e}")))
+}
+
+/// 世界 id 的短命名空间，用于隔离由名字派生的实体 id。
+pub fn world_scope(world_id: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in world_id.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{:06x}", hash & 0x00ff_ffff)
 }
 
 fn lookup_id(lookup: &HashMap<String, String>, token: &str) -> Option<String> {
