@@ -21,7 +21,7 @@ export type IssueStatus = 'open' | 'auto_fixed' | 'human_pending' | 'dismissed' 
 
 export type Autonomy = 'confirm' | 'semi' | 'auto';
 
-export type ProviderKind = 'openai' | 'ollama' | 'mock';
+export type ProviderKind = 'deepseek' | 'openai' | 'ollama' | 'mock';
 
 export type SheetValue = string | string[] | number;
 

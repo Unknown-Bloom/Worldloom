@@ -27,7 +27,7 @@ pub use contract::{
 };
 pub use error::LlmError;
 pub use mock::{MockConfig, MockProvider};
-pub use openai::{OpenAiConfig, OpenAiProvider};
+pub use openai::{chat_endpoint, OpenAiConfig, OpenAiProvider};
 pub use pricing::{cost_cny, price_for, Price};
 pub use provider::LlmProvider;
 pub use types::{

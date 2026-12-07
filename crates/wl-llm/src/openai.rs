@@ -21,8 +21,12 @@ pub struct OpenAiConfig {
     pub base_url: String,
     /// API Key；本地 Ollama 等可留空，此时不发送 `Authorization`。
     pub api_key: String,
-    /// 单次请求超时（秒）。
+    /// 单次请求超时（秒），含排队、连接与读完响应体。
     pub timeout_secs: u64,
+    /// 连接超时（秒）。DNS 与 TCP 握手卡住时先于总超时触发。
+    pub connect_timeout_secs: u64,
+    /// 暂时性失败（429/5xx/超时）的最大重试次数；连接测试传 0 以尽快给结论。
+    pub max_retries: u32,
     /// 请求未指定模型时使用的默认模型。
     pub default_model: String,
     /// 额外请求头（如自定义网关的鉴权头）。
@@ -30,7 +34,7 @@ pub struct OpenAiConfig {
 }
 
 impl OpenAiConfig {
-    /// 构造配置，超时默认 60 秒。
+    /// 构造配置，超时默认 60 秒、连接 10 秒、重试 3 次。
     pub fn new(
         base_url: impl Into<String>,
         api_key: impl Into<String>,
@@ -40,9 +44,41 @@ impl OpenAiConfig {
             base_url: base_url.into(),
             api_key: api_key.into(),
             timeout_secs: 60,
+            connect_timeout_secs: 10,
+            max_retries: 3,
             default_model: default_model.into(),
             extra_headers: Vec::new(),
         }
+    }
+
+    /// 覆盖单次请求超时。
+    pub fn with_timeout(mut self, secs: u64) -> Self {
+        self.timeout_secs = secs.max(1);
+        self
+    }
+
+    /// 覆盖连接超时。
+    pub fn with_connect_timeout(mut self, secs: u64) -> Self {
+        self.connect_timeout_secs = secs.max(1);
+        self
+    }
+
+    /// 覆盖重试次数；0 表示一次不重试。
+    pub fn with_retries(mut self, times: u32) -> Self {
+        self.max_retries = times;
+        self
+    }
+}
+
+/// 由 `base_url` 推导真实的 `chat/completions` 地址。
+///
+/// 用户可能填到根、填到 `/v1`，也可能直接粘贴完整地址；三种都要能用。
+pub fn chat_endpoint(base_url: &str) -> String {
+    let base = base_url.trim().trim_end_matches('/');
+    if base.ends_with("/chat/completions") {
+        base.to_string()
+    } else {
+        format!("{base}/chat/completions")
     }
 }
 
@@ -57,9 +93,12 @@ pub struct OpenAiProvider {
 impl OpenAiProvider {
     /// 使用内置 `reqwest` 传输层构造。
     pub fn new(config: OpenAiConfig) -> Self {
+        let transport = ReqwestTransport::with_connect_timeout(Duration::from_secs(
+            config.connect_timeout_secs.max(1),
+        ));
         Self {
             config,
-            transport: Arc::new(ReqwestTransport::new()),
+            transport: Arc::new(transport),
             retry_base_ms: 500,
         }
     }
@@ -80,22 +119,20 @@ impl OpenAiProvider {
         self.retry_base_ms = ms;
     }
 
-    /// 归一化 endpoint：去尾部斜杠，缺 `/chat/completions` 则补上。
-    fn endpoint(&self) -> String {
-        let base = self.config.base_url.trim_end_matches('/');
-        if base.ends_with("/chat/completions") {
-            base.to_string()
-        } else {
-            format!("{base}/chat/completions")
-        }
+    /// 归一化 endpoint：去首尾空白与尾部斜杠，缺 `/chat/completions` 则补上。
+    pub fn endpoint(&self) -> String {
+        chat_endpoint(&self.config.base_url)
     }
 
     fn headers(&self) -> Vec<(String, String)> {
         let mut headers = vec![("Content-Type".to_string(), "application/json".to_string())];
-        if !self.config.api_key.is_empty() {
+        // 从输入框粘贴来的 Key 常带尾随空格或换行；`HeaderValue` 会拒绝换行，
+        // 于此静默丢弃 Authorization 会让请求变成"匿名调用"并收到莫名的 401。
+        let key = self.config.api_key.trim();
+        if !key.is_empty() {
             headers.push((
                 "Authorization".to_string(),
-                format!("Bearer {}", self.config.api_key),
+                format!("Bearer {key}"),
             ));
         }
         headers.extend(self.config.extra_headers.iter().cloned());
@@ -190,8 +227,9 @@ impl LlmProvider for OpenAiProvider {
         let headers = self.headers();
         let body = self.build_body(&req, &model);
         let timeout = Duration::from_secs(self.config.timeout_secs.max(1));
+        let max_retries = self.config.max_retries;
 
-        let mut transient_retries = 0u32; // 429 / 5xx 共用，最多 3 次
+        let mut transient_retries = 0u32; // 429 / 5xx 共用
         let mut timeout_retries = 0u32; // 超时最多 1 次
 
         loop {
@@ -207,7 +245,7 @@ impl LlmProvider for OpenAiProvider {
                         // 401/403 是配置错误，重试无意义且浪费配额 —— 直接失败。
                         401 | 403 => return Err(LlmError::Auth),
                         429 => {
-                            if transient_retries < 3 {
+                            if transient_retries < max_retries {
                                 let delay = self.backoff(transient_retries);
                                 transient_retries += 1;
                                 tracing::warn!(
@@ -221,7 +259,7 @@ impl LlmProvider for OpenAiProvider {
                             return Err(LlmError::RateLimited);
                         }
                         500..=599 => {
-                            if transient_retries < 3 {
+                            if transient_retries < max_retries {
                                 let delay = self.backoff(transient_retries);
                                 transient_retries += 1;
                                 tracing::warn!(
@@ -247,7 +285,7 @@ impl LlmProvider for OpenAiProvider {
                     }
                 }
                 Err(TransportError::Timeout) => {
-                    if timeout_retries < 1 {
+                    if max_retries > 0 && timeout_retries < 1 {
                         timeout_retries += 1;
                         let delay = self.backoff(0);
                         tracing::warn!(
@@ -454,6 +492,36 @@ mod tests {
         assert_eq!(p.endpoint(), "https://api.x.com/v1/chat/completions");
         let p = OpenAiProvider::new(OpenAiConfig::new("https://api.x.com", "", "m"));
         assert_eq!(p.endpoint(), "https://api.x.com/chat/completions");
+        // 从输入框粘贴常带首尾空白，不能被拼进 URL。
+        assert_eq!(
+            chat_endpoint("  https://api.deepseek.com/v1/  "),
+            "https://api.deepseek.com/v1/chat/completions"
+        );
+    }
+
+    #[tokio::test]
+    async fn zero_retries_means_single_attempt() {
+        let transport = ScriptedTransport::new(vec![Ok(500), Ok(200)]);
+        let dyn_transport: Arc<dyn Transport> = transport.clone();
+        let mut p = OpenAiProvider::with_transport(
+            OpenAiConfig::new("http://localhost:1234/v1", "k", "m").with_retries(0),
+            dyn_transport,
+        );
+        p.set_retry_base_ms(1);
+        let err = p.complete(req()).await.unwrap_err();
+        assert!(matches!(err, LlmError::Http { status: 500, .. }));
+        assert_eq!(transport.calls(), 1, "连接测试不允许重试，否则按钮要转两倍时间");
+    }
+
+    #[test]
+    fn api_key_is_trimmed_before_header() {
+        let p = OpenAiProvider::new(OpenAiConfig::new("https://api.x.com/v1", "  sk-1\n", "m"));
+        let auth = p
+            .headers()
+            .into_iter()
+            .find(|(k, _)| k == "Authorization")
+            .map(|(_, v)| v);
+        assert_eq!(auth.as_deref(), Some("Bearer sk-1"));
     }
 
     #[tokio::test]

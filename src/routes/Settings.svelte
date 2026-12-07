@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, onDestroy } from 'svelte';
   import type { Autonomy, ProviderKind, Settings } from '../lib/types';
   import { invoke, isTauri, errorText } from '../lib/bridge';
   import { toast } from '../lib/toast.svelte';
@@ -7,12 +7,14 @@
   import Icon from '../lib/components/Icon.svelte';
 
   const providers: { value: ProviderKind; name: string; desc: string }[] = [
-    { value: 'openai', name: 'OpenAI 兼容', desc: '任意 base_url，填 key 与模型名' },
+    { value: 'deepseek', name: 'DeepSeek', desc: '国内直连，deepseek-chat' },
+    { value: 'openai', name: 'OpenAI 兼容', desc: '任意 base_url 与模型名' },
     { value: 'ollama', name: '本地 Ollama', desc: '本机推理，不走网络' },
     { value: 'mock', name: '内置演示', desc: 'Mock 模型，不花钱' }
   ];
 
   const defaults: Record<ProviderKind, { baseUrl: string; model: string }> = {
+    deepseek: { baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
     openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4.1-mini' },
     ollama: { baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b' },
     mock: { baseUrl: 'http://127.0.0.1:11434/v1', model: 'worldloom-mock-1' }
@@ -31,12 +33,29 @@
   let testing = $state(false);
   let confirmingClear = $state(false);
   let confirmTimer: ReturnType<typeof setTimeout> | null = null;
+  /** 连接测试的结果条：成功显示耗时，失败显示地址与原因，常驻到下次测试。 */
+  let probe = $state<{ ok: boolean; title: string; body: string } | null>(null);
+  /** 已经等了几秒。按钮上要有数字在动，否则用户会以为点空了。 */
+  let elapsed = $state(0);
+  let ticker: ReturnType<typeof setInterval> | null = null;
 
   const dirty = $derived(settings ? JSON.stringify(settings) !== snapshot : false);
 
   onMount(() => {
     void load();
   });
+
+  onDestroy(() => {
+    stopTicker();
+    if (confirmTimer) clearTimeout(confirmTimer);
+  });
+
+  function stopTicker(): void {
+    if (ticker) {
+      clearInterval(ticker);
+      ticker = null;
+    }
+  }
 
   async function load(): Promise<void> {
     try {
@@ -51,11 +70,18 @@
 
   function pickProvider(value: ProviderKind): void {
     if (!settings) return;
+    const previous = settings.provider.provider;
     settings.provider.provider = value;
-    if (defaults[value].model) {
-      settings.provider.model = defaults[value].model;
-      settings.provider.baseUrl = defaults[value].baseUrl;
-    }
+    if (previous === value) return;
+    const next = defaults[value];
+    const presetBases = new Set(Object.values(defaults).map((item) => item.baseUrl));
+    const presetModels = new Set(Object.values(defaults).map((item) => item.model));
+    const base = settings.provider.baseUrl.trim();
+    const model = settings.provider.model.trim();
+    // 只替换「还停在其他预设值上」或空着的字段。手填的 Base URL 不能被点一下切换就吞掉——
+    // 拿 DeepSeek Key 的用户曾经因为这一下被切回 api.openai.com，然后卡两分钟等超时。
+    if (!base || presetBases.has(base)) settings.provider.baseUrl = next.baseUrl;
+    if (!model || presetModels.has(model)) settings.provider.model = next.model;
   }
 
   function setAutonomy(value: Autonomy): void {
@@ -83,10 +109,20 @@
   async function testConnection(): Promise<void> {
     if (!settings || testing) return;
     testing = true;
+    probe = null;
+    elapsed = 0;
+    stopTicker();
+    ticker = setInterval(() => {
+      elapsed += 1;
+    }, 1000);
     try {
       if (!isTauri) {
-        await new Promise((resolve) => setTimeout(resolve, 500));
-        toast(settings.provider.provider === 'mock' ? '内置演示已就绪 · 无需网络' : '演示模式不发起真实请求');
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        probe = {
+          ok: true,
+          title: '演示模式',
+          body: '浏览器里不会发真实请求，打包成应用后才会连模型。'
+        };
         return;
       }
       // 带上界面上当前的值：刚填的 key 还没保存，测试应该测它而不是库里那份。
@@ -94,14 +130,38 @@
         ok: boolean;
         provider: string;
         model: string;
+        endpoint: string;
         latencyMs: number;
+        message: string;
       }>('provider_test', { settings });
-      toast(`连接成功 · ${result.provider} · ${result.model} · ${result.latencyMs}ms`);
+      probe = {
+        ok: true,
+        title: `连接成功 · ${result.latencyMs} ms`,
+        body: [
+          `服务：${result.provider}`,
+          `模型：${result.model}`,
+          `地址：${result.endpoint}`,
+          `回声：${result.message || '（空）'}`
+        ].join('\n')
+      };
     } catch (error) {
-      toast(errorText(error), 'error');
+      probe = { ok: false, ...explainProbe(error) };
     } finally {
       testing = false;
+      stopTicker();
     }
+  }
+
+  /** 把 `{ code, message, detail }` 拆成标题与正文；detail 里已经写清地址、模型和该怎么改。 */
+  function explainProbe(error: unknown): { title: string; body: string } {
+    if (error && typeof error === 'object') {
+      const e = error as { message?: unknown; detail?: unknown };
+      const message = typeof e.message === 'string' ? e.message.trim() : '';
+      const detail = typeof e.detail === 'string' ? e.detail.trim() : '';
+      if (message) return { title: message, body: detail };
+      if (detail) return { title: '连接失败', body: detail };
+    }
+    return { title: '连接失败', body: errorText(error) };
   }
 
   function clearAll(): void {
@@ -169,7 +229,7 @@
             placeholder="sk-..."
             autocomplete="off"
           />
-          <span class="hint">仅存本机数据库，加密字段。导出备份时不含密钥。</span>
+          <span class="hint">仅存本机数据库，不上传。</span>
         </div>
         <div class="field">
           <label for="model">模型</label>
@@ -177,9 +237,24 @@
         </div>
       {/if}
 
-      <button class="btn btn-block" type="button" disabled={testing} onclick={testConnection}>
-        {testing ? '正在试探连接…' : '连接测试'}
+      <button class="btn btn-block probe-btn" type="button" disabled={testing} onclick={testConnection}>
+        {testing ? `正在试探连接… ${elapsed}s` : '连接测试'}
       </button>
+
+      {#if testing}
+        <p class="probe-tip">
+          {elapsed < 8 ? '正在握手并等待回复，通常 1–3 秒' : '网络较慢，最多等 18 秒就出结论'}
+        </p>
+      {/if}
+
+      {#if probe}
+        <div class="probe" class:probe-bad={!probe.ok} role="status">
+          <span class="probe-title">{probe.title}</span>
+          {#if probe.body}
+            <p class="probe-body">{probe.body}</p>
+          {/if}
+        </div>
+      {/if}
     </section>
 
     <section class="block">
@@ -333,7 +408,7 @@
 
   .providers {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(2, 1fr);
     gap: 8px;
     margin-bottom: 14px;
   }
@@ -386,6 +461,58 @@
     font-size: 12px;
     line-height: 1.8;
     color: var(--ink-2);
+  }
+
+  .probe-btn {
+    margin-top: 4px;
+  }
+
+  .probe-tip {
+    margin: 8px 0 0;
+    font-family: var(--sans);
+    font-size: 10px;
+    letter-spacing: 0.03em;
+    color: var(--ink-3);
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .probe {
+    margin-top: 12px;
+    padding: 10px 12px;
+    border: 1px solid rgba(93, 107, 74, 0.35);
+    border-left: 2px solid var(--moss);
+    border-radius: 2px;
+    background: var(--moss-soft);
+  }
+
+  .probe-bad {
+    border-color: rgba(166, 61, 47, 0.32);
+    border-left-color: var(--cinnabar);
+    background: var(--cinnabar-soft);
+  }
+
+  .probe-title {
+    font-family: var(--sans);
+    font-size: 11.5px;
+    letter-spacing: 0.04em;
+    color: var(--ink);
+  }
+
+  .probe-bad .probe-title {
+    color: var(--cinnabar);
+  }
+
+  .probe-body {
+    margin: 6px 0 0;
+    max-height: 190px;
+    overflow-y: auto;
+    font-family: var(--mono);
+    font-size: 10px;
+    line-height: 1.75;
+    color: var(--ink-2);
+    white-space: pre-wrap;
+    word-break: break-word;
   }
 
   .field-row {

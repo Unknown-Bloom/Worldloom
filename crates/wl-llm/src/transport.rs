@@ -44,11 +44,17 @@ pub(crate) struct ReqwestTransport {
 }
 
 impl ReqwestTransport {
-    /// 使用默认 `reqwest::Client` 构造。
-    pub(crate) fn new() -> Self {
-        Self {
-            client: reqwest::Client::new(),
-        }
+    /// 指定连接超时。
+    ///
+    /// `reqwest` 的 `Client::timeout` 覆盖整次请求，但 DNS / TCP 阶段在部分移动网络下
+    /// 会先卡住很久；单独给 `connect_timeout` 才能把「连不上」和「模型出字慢」区分开。
+    pub(crate) fn with_connect_timeout(connect: Duration) -> Self {
+        let client = reqwest::Client::builder()
+            .connect_timeout(connect)
+            .user_agent(concat!("worldloom/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        Self { client }
     }
 }
 

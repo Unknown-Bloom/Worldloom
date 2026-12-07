@@ -1,12 +1,18 @@
 //! 设置：读取、保存、连接测试。
 
+use std::time::Duration;
+
 use serde_json::{json, Value};
 use tauri::State;
-use wl_llm::{CompletionRequest, Message, ResponseFormat, Role};
+use wl_llm::{CompletionRequest, LlmError, Message, ResponseFormat, Role};
 
 use crate::error::AppError;
 use crate::settings::Settings;
 use crate::AppState;
+
+/// 连接测试的硬上限。Provider 自己已有 12 秒超时，这里再兜一层：
+/// 无论底层（DNS、TLS、连接池）出什么幺蛾子，界面都必须在 18 秒内拿到一句话。
+const PROBE_DEADLINE_SECS: u64 = 18;
 
 #[tauri::command]
 pub fn settings_get(state: State<'_, AppState>) -> Result<Settings, AppError> {
@@ -50,26 +56,143 @@ pub async fn provider_test(
         Some(s) => s,
         None => Settings::load(&state.db)?,
     };
-    let provider = crate::providers::build(&settings).map_err(AppError::bad_request)?;
+    // 探测用短超时、零重试：连不上就立刻说清楚，不要让按钮转两分钟。
+    let provider = crate::providers::build_probe(&settings).map_err(AppError::bad_request)?;
+    let endpoint = probe_endpoint(&settings);
+    let model = settings.provider.model.trim().to_string();
     let started = std::time::Instant::now();
     let req = CompletionRequest {
-        model: settings.provider.model.clone(),
+        model: model.clone(),
         system: "你是一个连接测试端点，只回复两个字。".into(),
         messages: vec![Message::new(Role::User, "回复：可用")],
         temperature: 0.0,
-        max_tokens: 16,
+        max_tokens: 8,
         response: ResponseFormat::Text,
         task: Some("ping".into()),
         seed: None,
     };
-    match provider.complete(req).await {
-        Ok(resp) => Ok(json!({
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(PROBE_DEADLINE_SECS),
+        provider.complete(req),
+    )
+    .await;
+    match outcome {
+        Ok(Ok(resp)) => Ok(json!({
             "ok": true,
-            "provider": provider.name(),
+            "provider": settings.provider.provider,
             "model": resp.model,
+            "endpoint": endpoint,
             "latencyMs": started.elapsed().as_millis() as u64,
-            "message": resp.text.chars().take(40).collect::<String>(),
+            "message": resp.text.trim().chars().take(40).collect::<String>(),
         })),
-        Err(err) => Err(AppError::new("provider", "连接失败").with_detail(err.to_string())),
+        Ok(Err(err)) => Err(explain_probe_error(&err, &endpoint, &model)),
+        Err(_) => Err(AppError::new("provider_timeout", "连接测试超时").with_detail(format!(
+            "{PROBE_DEADLINE_SECS} 秒内没有收到任何响应。\n\
+             请求地址：{endpoint}\n\
+             模型：{model}\n\
+             可能是网络不通、地址不可达，或该服务需要代理（应用不读取系统代理）。"
+        ))),
     }
+}
+
+/// 界面上显示「到底请求了哪个地址」——排查时这一行比任何错误码都有用。
+fn probe_endpoint(settings: &Settings) -> String {
+    let base = settings.provider.base_url.trim();
+    match settings.provider.provider.as_str() {
+        "mock" => "本地 Mock（不联网）".to_string(),
+        "ollama" if base.is_empty() => wl_llm::chat_endpoint("http://127.0.0.1:11434/v1"),
+        _ => wl_llm::chat_endpoint(base),
+    }
+}
+
+/// 把 `LlmError` 翻译成「用户能照着改」的一句话。
+///
+/// 原始错误照旧附在末尾：翻译负责指向，原文负责兜底。
+fn explain_probe_error(err: &LlmError, endpoint: &str, model: &str) -> AppError {
+    let (code, message, hint) = match err {
+        LlmError::Auth => (
+            "provider_auth",
+            "API Key 被拒绝",
+            "检查 Key 是否完整、有没有多余空格或换行，以及该模型是否对当前账号开放。",
+        ),
+        LlmError::Timeout => (
+            "provider_timeout",
+            "请求超时",
+            "服务端没有在限时内返回。若接口在境外，先确认当前网络能直连（应用不读取系统代理）。",
+        ),
+        LlmError::RateLimited => (
+            "provider_rate_limited",
+            "被限流",
+            "同一 Key 请求太密或额度用尽，稍后再试或换 Key。",
+        ),
+        LlmError::Http { status: 404, .. } => (
+            "provider_not_found",
+            "接口地址不对（404）",
+            "Base URL 通常以 /v1 结尾，例如 https://api.deepseek.com/v1。",
+        ),
+        LlmError::Http { status: 401, .. } | LlmError::Http { status: 403, .. } => (
+            "provider_auth",
+            "API Key 被拒绝",
+            "检查 Key 是否完整，以及该模型是否对当前账号开放。",
+        ),
+        LlmError::Http { status: 400, .. } => (
+            "provider_bad_request",
+            "请求被拒绝（400）",
+            "多半是模型名不对，或该接口不接受当前参数。",
+        ),
+        LlmError::Http { .. } => (
+            "provider_http",
+            "服务端返回错误",
+            "地址能连通，但服务端拒绝了这次请求；下面有原文。",
+        ),
+        LlmError::BadResponse(_) => (
+            "provider_bad_response",
+            "返回的不是 OpenAI 兼容格式",
+            "可能打到了网页或网关错误页，确认地址指向 API 而不是站点首页。",
+        ),
+        LlmError::Io(_) => (
+            "provider_network",
+            "网络请求失败",
+            io_hint(&err.to_string()),
+        ),
+        _ => ("provider_error", "连接失败", "换一个模型源试试，或稍后重试。"),
+    };
+
+    let mut detail = format!("请求地址：{endpoint}\n模型：{model}\n提示：{hint}");
+    let raw = match err {
+        LlmError::Http { status, body } => format!("HTTP {status}：{}", body.trim()),
+        other => other.to_string(),
+    };
+    let raw = raw.trim();
+    if !raw.is_empty() {
+        detail.push_str(&format!("\n原始信息：{}", truncate(raw, 400)));
+    }
+    AppError::new(code, message).with_detail(detail)
+}
+
+/// 传输层错误五花八门，但用户要的只有「是网断了、还是地址写错了」。
+fn io_hint(raw: &str) -> &'static str {
+    let text = raw.to_ascii_lowercase();
+    if text.contains("dns") || text.contains("name or service") || text.contains("lookup") {
+        "域名解析失败：检查 Base URL 拼写，以及当前网络是否有 DNS 污染。"
+    } else if text.contains("certificate") || text.contains("tls") || text.contains("handshake") {
+        "TLS 握手失败：网络中间设备可能拦截了 HTTPS，换网络再试。"
+    } else if text.contains("refused") {
+        "服务器拒绝连接：地址或端口不对，本地 Ollama 要确认服务已启动。"
+    } else if text.contains("timed out") || text.contains("timeout") {
+        "连接超时：网络不通或被阻断。"
+    } else if text.contains("unreachable") {
+        "网络不可达：先确认设备已联网。"
+    } else {
+        "检查 Base URL、网络连接，或换一个可直连的服务商。"
+    }
+}
+
+fn truncate(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max).collect();
+    out.push('…');
+    out
 }
