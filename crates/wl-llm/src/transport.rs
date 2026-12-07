@@ -101,7 +101,19 @@ impl Transport for ReqwestTransport {
         body: &serde_json::Value,
         timeout: Duration,
     ) -> Result<HttpResponse, TransportError> {
-        let req = self.client.post(url).timeout(timeout).json(body);
+        // 不用 `.json()`：它会补一个 Content-Type，而调用方的 headers 里通常也带一个，
+        // 且 `RequestBuilder::header` 是 append 不是替换 —— 请求里于是出现两个同名头。
+        // 宽松的服务端只看第一个（桌面一直正常），严格的网关会并成
+        // `application/json, application/json`，Mime 解析失败直接 415
+        // （DeepSeek 就是这样：接口通、余额正常、对话补全固定 415）。
+        let bytes = serde_json::to_vec(body).map_err(|e| TransportError::Io(e.to_string()))?;
+        let mut req = self.client.post(url).timeout(timeout).body(bytes);
+        if !headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+        {
+            req = req.header(reqwest::header::CONTENT_TYPE, "application/json");
+        }
         finish(req, headers).await
     }
 
@@ -139,5 +151,55 @@ async fn finish(
         }
         Err(e) if e.is_timeout() => Err(TransportError::Timeout),
         Err(e) => Err(TransportError::Io(e.to_string())),
+    }
+}
+
+#[cfg(test)]
+mod wire {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// 收一次请求，把请求行与请求头原样交回，再回一个最小的 200。
+    async fn capture(listener: tokio::net::TcpListener) -> String {
+        let (mut sock, _) = listener.accept().await.expect("应当有连接进来");
+        let mut buf = vec![0u8; 8192];
+        let n = sock.read(&mut buf).await.expect("读请求头");
+        let head = String::from_utf8_lossy(&buf[..n]).to_string();
+        sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+            .await
+            .ok();
+        head
+    }
+
+    /// 一个请求只能带一个 `Content-Type`。
+    ///
+    /// DeepSeek 的网关（axum）在收到两个同名头时会把它们并成
+    /// `application/json, application/json`，`Mime` 解析失败，于是
+    /// 「接口连通、余额正常」但对话补全固定 415。桌面宽松、手机会炸，正是这种头级差异的典型表现。
+    #[tokio::test]
+    async fn post_sends_exactly_one_content_type() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(capture(listener));
+
+        let transport = ReqwestTransport::with_connect_timeout(Duration::from_secs(3));
+        let headers = vec![
+            ("Content-Type".to_string(), "application/json".to_string()),
+            ("Authorization".to_string(), "Bearer sk-test".to_string()),
+        ];
+        let resp = transport
+            .post(
+                &format!("http://{addr}/chat/completions"),
+                &headers,
+                &serde_json::json!({ "a": 1 }),
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status, 200);
+
+        let head = server.await.unwrap().to_lowercase();
+        let count = head.matches("content-type:").count();
+        assert_eq!(count, 1, "请求里出现了 {count} 个 Content-Type：\n{head}");
     }
 }

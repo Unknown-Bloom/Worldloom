@@ -20,3 +20,7 @@ async-trait.workspace = true
 tracing.workspace = true
 # 仅用于 JSON Schema 子集的 `pattern` 关键字校验；工作区已有该依赖。
 regex.workspace = true
+
+[dev-dependencies]
+# 线级测试要自己开一个 TCP 监听，读客户端真正发出的请求头。
+tokio = { workspace = true, features = ["net", "io-util"] }

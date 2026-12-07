@@ -209,8 +209,10 @@ impl OpenAiProvider {
         chat_endpoint(&self.config.base_url)
     }
 
+    /// 请求头。`Content-Type` 交给传输层统一补 —— 在这里再加一份就会变成两个同名头，
+    /// 严格的网关（DeepSeek）会因此回 415。
     fn headers(&self) -> Vec<(String, String)> {
-        let mut headers = vec![("Content-Type".to_string(), "application/json".to_string())];
+        let mut headers = Vec::new();
         // 从输入框粘贴来的 Key 常带尾随空格或换行；`HeaderValue` 会拒绝换行，
         // 于此静默丢弃 Authorization 会让请求变成"匿名调用"并收到莫名的 401。
         let key = self.config.api_key.trim();

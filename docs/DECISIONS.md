@@ -187,3 +187,26 @@ release 开了 `panic = "abort"`，表现就是点一下「连接测试」应用
 
 设置读取时做一次归一：旧模型名映射到 `deepseek-flash`，`.../v1` 归到根地址；
 请求体对 DeepSeek 显式带 `thinking: {"type":"disabled"}`（OpenAI 收到该字段会 400，故只对 DeepSeek 发）。
+
+### A17 · 同一个请求里出现两个 Content-Type，严格网关回 415
+
+`headers()` 手写了一个 `Content-Type: application/json`，`.json(body)` 里 reqwest 又会补一个
+（它只在**没有**该头时才插入），而 `RequestBuilder::header` 是 `append` 不是替换。
+线级抓包证实请求头就是这样两行：
+
+```
+content-type: application/json
+content-type: application/json
+```
+
+桌面之所以一直看不出来：宽松的服务端取第一个值就算了。而 DeepSeek 前置的网关会把同名头
+并成 `application/json, application/json`，`Mime` 解析失败 → 415 "Expected request with
+`Content-Type: application/json`"，且只有 `POST` 受影响（`GET /models`、`GET /user/balance`
+本来就不带 body，所以「鉴权通过、余额正常、对话补全固定 415」）。
+
+改法：`Content-Type` 只由传输层设置一次（调用方 headers 里若已给出就不重复补），
+不再用 `.json()`。回归测试 `transport::wire::post_sends_exactly_one_content_type`
+开一个本地 TCP 监听数 `content-type:` 出现次数——这类头级问题只有看字节才抓得住。
+
+顺带核对官方文档：`thinking: {"type": "disabled"}` 与 `max_tokens` 都还在，模型只有
+`deepseek-flash` / `deepseek-v4-pro`；`frequency_penalty` / `presence_penalty` 已废弃，我们没发。
