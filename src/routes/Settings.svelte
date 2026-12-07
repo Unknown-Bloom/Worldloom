@@ -73,6 +73,7 @@
     const previous = settings.provider.provider;
     settings.provider.provider = value;
     if (previous === value) return;
+    probe = null;
     const next = defaults[value];
     const presetBases = new Set(Object.values(defaults).map((item) => item.baseUrl));
     const presetModels = new Set(Object.values(defaults).map((item) => item.model));

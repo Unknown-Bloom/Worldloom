@@ -86,12 +86,14 @@ pub async fn provider_test(
             "message": resp.text.trim().chars().take(40).collect::<String>(),
         })),
         Ok(Err(err)) => Err(explain_probe_error(&err, &endpoint, &model)),
-        Err(_) => Err(AppError::new("provider_timeout", "连接测试超时").with_detail(format!(
-            "{PROBE_DEADLINE_SECS} 秒内没有收到任何响应。\n\
+        Err(_) => Err(
+            AppError::new("provider_timeout", "连接测试超时").with_detail(format!(
+                "{PROBE_DEADLINE_SECS} 秒内没有收到任何响应。\n\
              请求地址：{endpoint}\n\
              模型：{model}\n\
              可能是网络不通、地址不可达，或该服务需要代理（应用不读取系统代理）。"
-        ))),
+            )),
+        ),
     }
 }
 
@@ -155,7 +157,11 @@ fn explain_probe_error(err: &LlmError, endpoint: &str, model: &str) -> AppError 
             "网络请求失败",
             io_hint(&err.to_string()),
         ),
-        _ => ("provider_error", "连接失败", "换一个模型源试试，或稍后重试。"),
+        _ => (
+            "provider_error",
+            "连接失败",
+            "换一个模型源试试，或稍后重试。",
+        ),
     };
 
     let mut detail = format!("请求地址：{endpoint}\n模型：{model}\n提示：{hint}");

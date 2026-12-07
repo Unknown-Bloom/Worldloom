@@ -130,10 +130,7 @@ impl OpenAiProvider {
         // 于此静默丢弃 Authorization 会让请求变成"匿名调用"并收到莫名的 401。
         let key = self.config.api_key.trim();
         if !key.is_empty() {
-            headers.push((
-                "Authorization".to_string(),
-                format!("Bearer {key}"),
-            ));
+            headers.push(("Authorization".to_string(), format!("Bearer {key}")));
         }
         headers.extend(self.config.extra_headers.iter().cloned());
         headers
@@ -510,7 +507,11 @@ mod tests {
         p.set_retry_base_ms(1);
         let err = p.complete(req()).await.unwrap_err();
         assert!(matches!(err, LlmError::Http { status: 500, .. }));
-        assert_eq!(transport.calls(), 1, "连接测试不允许重试，否则按钮要转两倍时间");
+        assert_eq!(
+            transport.calls(),
+            1,
+            "连接测试不允许重试，否则按钮要转两倍时间"
+        );
     }
 
     #[test]
