@@ -54,7 +54,7 @@ pub fn run() {
             commands::issue::issue_update,
             commands::settings_cmd::settings_get,
             commands::settings_cmd::settings_set,
-            commands::settings_cmd::provider_test,
+            commands::settings_cmd::provider_probe,
             commands::import::import_preview,
             commands::import::import_run,
             commands::run::generate_start,

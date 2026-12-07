@@ -143,16 +143,47 @@ Judge 生成的 id 是 `iss_{seq}_{code}`，逐章自增，跨章必撞。
 `provider_test` 原本沿用生成任务的 Provider：单次 60 秒超时、超时再重试一次、5xx 还退避三次。
 点一下「连接测试」，最坏要转两分钟才吐一句 "request timed out"——用户早就不看了。
 
-拆成两套时限：生成任务 180 秒（两千字本来就要一分多钟，原来 60 秒是偏紧的），
-连接测试 12 秒、连接 6 秒、**零重试**，命令层再套 18 秒硬上限兜底。
-按钮上同时显示已等待秒数，让"还在跑"和"卡死了"能区分开。
+拆成两套时限：生成任务 300 秒（两千字本来就要一分多钟，原来 60 秒偏紧），
+连接测试 12 秒、连接 6 秒、**零重试**。按钮上同时显示已等待秒数。
 
 ### A13 · 探测失败必须说清「请求的是哪个地址」
 
-错误处理里最有价值的信息不是错误码，而是 `https://api.openai.com/v1/chat/completions` 这一行。
+错误处理里最有价值的信息不是错误码，而是 `https://api.deepseek.com/chat/completions` 这一行。
 用户拿 DeepSeek 的 Key，点了「OpenAI 兼容」卡片，`pickProvider` 顺手把 base_url 重置成
 OpenAI 官方地址，请求于是打到境外站点，在国网络里就是一段沉默。
 
-三处一起改：预设里加 DeepSeek（国内直连）；切换预设时只替换「还是预设值或空着」的字段，
-手填的地址不被吞；错误详情固定带 `请求地址 + 模型 + 提示`，401 / 404 / 400 / TLS / DNS
-各给一句能照着改的话。
+预设里加 DeepSeek（国内直连）；切换预设时只替换「还是预设值或空着」的字段；
+错误详情固定带 `请求地址 + 模型 + 提示`。
+
+### A14 · 一个请求测不出问题，就拆成三步
+
+「点了没反应」这条反馈本身没法排查：不知道是 DNS、证书、鉴权还是模型名。
+改成三个独立命令，界面一步一亮：
+
+1. `GET /models` —— 一次验完 DNS、TCP、TLS、鉴权，还能顺带核对模型名；
+2. `GET /user/balance` —— DeepSeek 专属，余额为零时后面的 `POST` 必然 402；
+3. `POST /chat/completions` —— 真正发一次最小对话。
+
+哪一步红了，问题就定位在哪一层；第一步就红说明根本没出网，最后一步红才是模型/参数问题。
+
+### A15 · Android 上不能用 rustls-platform-verifier
+
+`reqwest` 0.13 的 `rustls` 特性默认走 `rustls-platform-verifier`。这个库在 Android 上
+要求应用先调 `rustls_platform_verifier::android::init_with_env(...)`，没人调时它的
+`global()` 直接 `expect("Expect rustls-platform-verifier to be initialized")`。
+Tauri 不做这个初始化，于是：**桌面一切正常，安卓上第一次 HTTPS 请求就 panic**。
+release 开了 `panic = "abort"`，表现就是点一下「连接测试」应用没了/没下文。
+
+改为自己构造 `rustls::ClientConfig` + `webpki-roots`（随包携带 Mozilla 根证书），
+用 `use_preconfigured_tls` 注入：所有平台同一套行为，不依赖 JNI，也不受系统根证书影响。
+代价是企业中间人证书不再被信任——对本应用是可接受的取舍。
+
+### A16 · DeepSeek 换模型了，旧配置要能自己活过来
+
+2026 年 DeepSeek 的模型名换成 `deepseek-flash` / `deepseek-v4-pro`，`deepseek-chat`
+已下线；Base URL 也统一写成 `https://api.deepseek.com`（不带 `/v1`）。
+另外 V4 起**思考模式默认开启**，思考 token 会吃掉 `max_tokens` 预算——
+一章两千字只给了 4096 token，开着思考会被截断。
+
+设置读取时做一次归一：旧模型名映射到 `deepseek-flash`，`.../v1` 归到根地址；
+请求体对 DeepSeek 显式带 `thinking: {"type":"disabled"}`（OpenAI 收到该字段会 400，故只对 DeepSeek 发）。

@@ -46,9 +46,9 @@ impl Default for Settings {
         Self {
             provider: ProviderConfig {
                 provider: "mock".into(),
-                base_url: "https://api.deepseek.com/v1".into(),
+                base_url: "https://api.deepseek.com".into(),
                 api_key: String::new(),
-                model: "deepseek-chat".into(),
+                model: "deepseek-flash".into(),
             },
             generation: GenerationConfig {
                 chapter_words: 2000,
@@ -66,14 +66,38 @@ impl Default for Settings {
 
 impl Settings {
     pub fn load(db: &Db) -> Result<Self, wl_store::StoreError> {
-        match db.get_setting(KEY)? {
-            Some(raw) => Ok(serde_json::from_str(&raw).unwrap_or_default()),
-            None => Ok(Self::default()),
-        }
+        let mut settings: Self = match db.get_setting(KEY)? {
+            Some(raw) => serde_json::from_str(&raw).unwrap_or_default(),
+            None => Self::default(),
+        };
+        settings.normalize();
+        Ok(settings)
     }
 
     pub fn save(&self, db: &Db) -> Result<(), wl_store::StoreError> {
         let raw = serde_json::to_string(self).unwrap_or_else(|_| "{}".into());
         db.set_setting(KEY, &raw)
+    }
+
+    /// 把过期配置拉到当前可用值。
+    ///
+    /// DeepSeek 在 2026 年把模型名换成了 `deepseek-flash` / `deepseek-v4-pro`，
+    /// 旧配置里的 `deepseek-chat` 会被服务端拒绝；库里的设置不动，读出来就顺手改掉，
+    /// 免得用户升级后被一个「查无此模型」卡住。
+    fn normalize(&mut self) {
+        if self.provider.provider != "deepseek" {
+            return;
+        }
+        let base = self.provider.base_url.trim().trim_end_matches('/');
+        if base.is_empty() || base == "https://api.deepseek.com/v1" {
+            self.provider.base_url = "https://api.deepseek.com".into();
+        }
+        let model = self.provider.model.trim();
+        if matches!(
+            model,
+            "" | "deepseek-chat" | "deepseek-reasoner" | "deepseek-coder"
+        ) {
+            self.provider.model = "deepseek-flash".into();
+        }
     }
 }

@@ -1,11 +1,14 @@
 //! OpenAI 兼容 Provider（DeepSeek / Kimi / GLM / 硅基流动 / Ollama 均可用）。
 //!
-//! 只依赖 `POST {base_url}/chat/completions` 这一最小公共子集。
+//! 主线只依赖 `POST {base_url}/chat/completions` 这一最小公共子集；
+//! 另有两条只读接口用于自检：`GET /models`（验通链路与模型名）、
+//! `GET /user/balance`（DeepSeek 专属，验余额）。
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 
 use crate::error::LlmError;
 use crate::provider::LlmProvider;
@@ -31,6 +34,8 @@ pub struct OpenAiConfig {
     pub default_model: String,
     /// 额外请求头（如自定义网关的鉴权头）。
     pub extra_headers: Vec<(String, String)>,
+    /// 是否显式关闭思考模式（DeepSeek V4 默认开启，自检时必须关掉才能秒回）。
+    pub disable_thinking: bool,
 }
 
 impl OpenAiConfig {
@@ -48,7 +53,17 @@ impl OpenAiConfig {
             max_retries: 3,
             default_model: default_model.into(),
             extra_headers: Vec::new(),
+            disable_thinking: false,
         }
+    }
+
+    /// 关闭思考模式（`thinking: {"type":"disabled"}`）。
+    ///
+    /// DeepSeek V4 起默认开启思考，一次「回两个字」的探测也可能先想上几十秒；
+    /// 自检与固定格式抽取都应该关掉。
+    pub fn without_thinking(mut self) -> Self {
+        self.disable_thinking = true;
+        self
     }
 
     /// 覆盖单次请求超时。
@@ -80,6 +95,76 @@ pub fn chat_endpoint(base_url: &str) -> String {
     } else {
         format!("{base}/chat/completions")
     }
+}
+
+/// `GET {base}/models` 地址。保留用户填的 `/v1`——OpenAI 与多数网关都要求它。
+pub fn models_endpoint(base_url: &str) -> String {
+    let base = base_url.trim().trim_end_matches('/');
+    let base = base.strip_suffix("/chat/completions").unwrap_or(base);
+    format!("{base}/models")
+}
+
+/// `GET {root}/user/balance` 地址（DeepSeek 专属）。
+///
+/// DeepSeek 文档给的是 `https://api.deepseek.com/user/balance`，
+/// 不带 `/v1`，所以这里要把版本段剥掉。
+pub fn balance_endpoint(base_url: &str) -> String {
+    let base = base_url.trim().trim_end_matches('/');
+    let base = base.strip_suffix("/chat/completions").unwrap_or(base);
+    let base = base.strip_suffix("/v1").unwrap_or(base);
+    format!("{base}/user/balance")
+}
+
+/// `GET /models` 里的一个模型。
+#[derive(Debug, Clone, Deserialize)]
+pub struct ModelInfo {
+    /// 供 `model` 参数使用的标识符。
+    pub id: String,
+    /// 展示名（部分厂商返回）。
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// 账户余额（DeepSeek `/user/balance`）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Balance {
+    /// 是否还能调用 API。
+    pub available: bool,
+    /// 币种，如 `CNY`。
+    pub currency: String,
+    /// 可用总额（字符串，原样透传，避免浮点误差）。
+    pub total: String,
+    /// 赠送余额。
+    pub granted: String,
+    /// 充值余额。
+    pub topped_up: String,
+}
+
+#[derive(Deserialize)]
+struct BalanceEnvelope {
+    #[serde(default)]
+    is_available: bool,
+    #[serde(default)]
+    balance_infos: Vec<BalanceInfo>,
+}
+
+#[derive(Deserialize)]
+struct BalanceInfo {
+    #[serde(default)]
+    currency: String,
+    #[serde(default)]
+    total_balance: String,
+    #[serde(default)]
+    granted_balance: String,
+    #[serde(default)]
+    topped_up_balance: String,
+}
+
+#[derive(Deserialize)]
+struct ModelsEnvelope {
+    #[serde(default)]
+    data: Vec<ModelInfo>,
 }
 
 /// OpenAI 兼容 Provider。
@@ -163,6 +248,10 @@ impl OpenAiProvider {
         if let Some(seed) = req.seed {
             obj.insert("seed".into(), serde_json::json!(seed));
         }
+        // DeepSeek V4 起默认开启思考模式；显式关闭时一次「回两个字」才是真的两个字。
+        if self.config.disable_thinking {
+            obj.insert("thinking".into(), serde_json::json!({"type": "disabled"}));
+        }
         match &req.response {
             ResponseFormat::Text => {}
             ResponseFormat::JsonObject => {
@@ -197,6 +286,82 @@ impl OpenAiProvider {
         let base = self.retry_base_ms.saturating_mul(1u64 << retry.min(5));
         let jitter = (u64::from(retry) * 37 + 13) % 100;
         Duration::from_millis(base + jitter)
+    }
+
+    /// `GET /models`：一次请求同时验证 DNS、TCP、TLS、鉴权与模型名。
+    ///
+    /// 这是最划算的自检——不消耗 token，返回的模型列表还能直接告出「你填的模型不存在」。
+    pub async fn list_models(&self, timeout: Duration) -> Result<Vec<ModelInfo>, LlmError> {
+        let url = models_endpoint(&self.config.base_url);
+        let resp = self
+            .transport
+            .get(&url, &self.headers(), timeout)
+            .await
+            .map_err(transport_error)?;
+        if !(200..300).contains(&resp.status) {
+            return Err(status_error(resp.status, &resp.body));
+        }
+        let env: ModelsEnvelope = serde_json::from_str(&resp.body).map_err(|e| {
+            LlmError::BadResponse(format!(
+                "模型列表不是预期格式：{e}；body={}",
+                truncate_chars(&resp.body, 400)
+            ))
+        })?;
+        Ok(env.data)
+    }
+
+    /// `GET /user/balance`（DeepSeek 专属）。不支持该接口的服务返回 `None`。
+    pub async fn balance(&self, timeout: Duration) -> Result<Option<Balance>, LlmError> {
+        let url = balance_endpoint(&self.config.base_url);
+        let resp = self
+            .transport
+            .get(&url, &self.headers(), timeout)
+            .await
+            .map_err(transport_error)?;
+        if resp.status == 404 || resp.status == 405 {
+            return Ok(None);
+        }
+        if !(200..300).contains(&resp.status) {
+            return Err(status_error(resp.status, &resp.body));
+        }
+        let env: BalanceEnvelope = serde_json::from_str(&resp.body)
+            .map_err(|e| LlmError::BadResponse(format!("余额不是预期格式：{e}")))?;
+        let first = env.balance_infos.into_iter().next();
+        Ok(Some(match first {
+            Some(info) => Balance {
+                available: env.is_available,
+                currency: info.currency,
+                total: info.total_balance,
+                granted: info.granted_balance,
+                topped_up: info.topped_up_balance,
+            },
+            None => Balance {
+                available: env.is_available,
+                currency: "CNY".into(),
+                total: "0".into(),
+                granted: "0".into(),
+                topped_up: "0".into(),
+            },
+        }))
+    }
+}
+
+/// 把传输层错误折叠成 `LlmError`。
+fn transport_error(err: TransportError) -> LlmError {
+    match err {
+        TransportError::Timeout => LlmError::Timeout,
+        TransportError::Io(e) => LlmError::Io(e),
+    }
+}
+
+/// 非 2xx 状态码统一折叠：鉴权单独成类，其余带上原文。
+fn status_error(status: u16, body: &str) -> LlmError {
+    match status {
+        401 | 403 => LlmError::Auth,
+        _ => LlmError::Http {
+            status,
+            body: truncate_chars(body, 2000),
+        },
     }
 }
 
@@ -421,6 +586,21 @@ mod tests {
                 Err(e) => Err(e),
             }
         }
+
+        async fn get(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _timeout: Duration,
+        ) -> Result<crate::transport::HttpResponse, TransportError> {
+            *self.calls.lock().unwrap() += 1;
+            Ok(crate::transport::HttpResponse {
+                status: 200,
+                body:
+                    r#"{"object":"list","data":[{"id":"deepseek-flash"},{"id":"deepseek-v4-pro"}]}"#
+                        .to_string(),
+            })
+        }
     }
 
     fn provider_with(
@@ -523,6 +703,44 @@ mod tests {
             .find(|(k, _)| k == "Authorization")
             .map(|(_, v)| v);
         assert_eq!(auth.as_deref(), Some("Bearer sk-1"));
+    }
+
+    #[test]
+    fn probe_urls_follow_deepseek_layout() {
+        assert_eq!(
+            models_endpoint("https://api.deepseek.com"),
+            "https://api.deepseek.com/models"
+        );
+        assert_eq!(
+            models_endpoint("https://api.deepseek.com/v1/"),
+            "https://api.deepseek.com/v1/models"
+        );
+        // 余额接口不带版本段。
+        assert_eq!(
+            balance_endpoint("https://api.deepseek.com/v1"),
+            "https://api.deepseek.com/user/balance"
+        );
+        assert_eq!(
+            balance_endpoint("https://api.deepseek.com"),
+            "https://api.deepseek.com/user/balance"
+        );
+    }
+
+    #[test]
+    fn thinking_can_be_disabled() {
+        let p = OpenAiProvider::new(
+            OpenAiConfig::new("https://api.x.com", "k", "m").without_thinking(),
+        );
+        let body = p.build_body(&req(), "m");
+        assert_eq!(body["thinking"]["type"], "disabled");
+    }
+
+    #[tokio::test]
+    async fn list_models_reads_ids() {
+        let (p, _t) = provider_with(vec![]);
+        let models = p.list_models(Duration::from_secs(1)).await.unwrap();
+        let ids: Vec<_> = models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["deepseek-flash", "deepseek-v4-pro"]);
     }
 
     #[tokio::test]

@@ -1,18 +1,21 @@
 //! 设置：读取、保存、连接测试。
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tauri::State;
-use wl_llm::{CompletionRequest, LlmError, Message, ResponseFormat, Role};
+use wl_llm::{
+    CompletionRequest, LlmError, LlmProvider, Message, OpenAiProvider, ResponseFormat, Role,
+};
 
 use crate::error::AppError;
 use crate::settings::Settings;
 use crate::AppState;
 
-/// 连接测试的硬上限。Provider 自己已有 12 秒超时，这里再兜一层：
-/// 无论底层（DNS、TLS、连接池）出什么幺蛾子，界面都必须在 18 秒内拿到一句话。
-const PROBE_DEADLINE_SECS: u64 = 18;
+/// 每个探测步骤自己的硬上限。步骤内已有更短的请求超时，这里只兜「连挂都没挂上」的情况。
+const MODELS_DEADLINE_SECS: u64 = 16;
+const BALANCE_DEADLINE_SECS: u64 = 15;
+const CHAT_DEADLINE_SECS: u64 = 20;
 
 #[tauri::command]
 pub fn settings_get(state: State<'_, AppState>) -> Result<Settings, AppError> {
@@ -46,101 +49,176 @@ fn merge_json(base: &mut Value, patch: Value) {
     }
 }
 
+/// 连接测试的第 `step` 步。
+///
+/// 拆成三步而不是一个大请求，是因为「没反应」本身没法排查：
+/// - `models`：`GET /models`，一次验完 DNS、TCP、TLS、鉴权，还能顺带核对模型名；
+/// - `balance`：`GET /user/balance`，余额为零时 `POST` 必然 402，先说清楚；
+/// - `chat`：真正发一次最小对话，确认能出字。
+///
+/// 每步都是独立命令，界面能一步一亮，卡在哪步一目了然。
 #[tauri::command]
-pub async fn provider_test(
+pub async fn provider_probe(
     state: State<'_, AppState>,
     settings: Option<Settings>,
+    step: String,
 ) -> Result<Value, AppError> {
     // 界面上刚改的 key 还没保存就点测试，应该测新值而不是库里的旧值。
     let settings = match settings {
         Some(s) => s,
         None => Settings::load(&state.db)?,
     };
-    // 探测用短超时、零重试：连不上就立刻说清楚，不要让按钮转两分钟。
+    if crate::providers::is_mock(&settings) {
+        return Ok(json!({ "mock": true, "ms": 0 }));
+    }
     let provider = crate::providers::build_probe(&settings).map_err(AppError::bad_request)?;
-    let endpoint = probe_endpoint(&settings);
+    let base = settings.provider.base_url.trim().to_string();
     let model = settings.provider.model.trim().to_string();
-    let started = std::time::Instant::now();
+    match step.as_str() {
+        "models" => step_models(&provider, &base, &model).await,
+        "balance" => step_balance(&provider, &base, &model).await,
+        "chat" => step_chat(&provider, &base, &model).await,
+        other => Err(AppError::bad_request(format!("未知的测试步骤：{other}"))),
+    }
+}
+
+async fn step_models(
+    provider: &OpenAiProvider,
+    base: &str,
+    model: &str,
+) -> Result<Value, AppError> {
+    let url = wl_llm::models_endpoint(base);
+    let started = Instant::now();
+    let call = provider.list_models(Duration::from_secs(crate::providers::PROBE_TIMEOUT_SECS));
+    match tokio::time::timeout(Duration::from_secs(MODELS_DEADLINE_SECS), call).await {
+        Ok(Ok(models)) => {
+            let ids: Vec<String> = models.into_iter().map(|info| info.id).collect();
+            let found = ids.iter().any(|id| id == model);
+            Ok(json!({
+                "url": url,
+                "models": ids,
+                "modelFound": found,
+                "ms": started.elapsed().as_millis() as u64,
+            }))
+        }
+        Ok(Err(err)) => Err(explain_probe_error(&err, &url, model, "models")),
+        Err(_) => Err(deadline_error(&url, model, MODELS_DEADLINE_SECS)),
+    }
+}
+
+async fn step_balance(
+    provider: &OpenAiProvider,
+    base: &str,
+    model: &str,
+) -> Result<Value, AppError> {
+    let url = wl_llm::balance_endpoint(base);
+    let started = Instant::now();
+    let call = provider.balance(Duration::from_secs(crate::providers::PROBE_TIMEOUT_SECS));
+    match tokio::time::timeout(Duration::from_secs(BALANCE_DEADLINE_SECS), call).await {
+        Ok(Ok(Some(balance))) => Ok(json!({
+            "url": url,
+            "supported": true,
+            "balance": balance,
+            "ms": started.elapsed().as_millis() as u64,
+        })),
+        // 非 DeepSeek 的服务没有这个接口，不算失败。
+        Ok(Ok(None)) => Ok(json!({
+            "url": url,
+            "supported": false,
+            "ms": started.elapsed().as_millis() as u64,
+        })),
+        Ok(Err(err)) => Err(explain_probe_error(&err, &url, model, "balance")),
+        Err(_) => Err(deadline_error(&url, model, BALANCE_DEADLINE_SECS)),
+    }
+}
+
+async fn step_chat(provider: &OpenAiProvider, base: &str, model: &str) -> Result<Value, AppError> {
+    let url = wl_llm::chat_endpoint(base);
+    let started = Instant::now();
     let req = CompletionRequest {
-        model: model.clone(),
+        model: model.to_string(),
         system: "你是一个连接测试端点，只回复两个字。".into(),
         messages: vec![Message::new(Role::User, "回复：可用")],
         temperature: 0.0,
-        max_tokens: 8,
+        max_tokens: 16,
         response: ResponseFormat::Text,
         task: Some("ping".into()),
         seed: None,
     };
-    let outcome = tokio::time::timeout(
-        Duration::from_secs(PROBE_DEADLINE_SECS),
+    match tokio::time::timeout(
+        Duration::from_secs(CHAT_DEADLINE_SECS),
         provider.complete(req),
     )
-    .await;
-    match outcome {
+    .await
+    {
         Ok(Ok(resp)) => Ok(json!({
-            "ok": true,
-            "provider": settings.provider.provider,
+            "url": url,
             "model": resp.model,
-            "endpoint": endpoint,
-            "latencyMs": started.elapsed().as_millis() as u64,
             "message": resp.text.trim().chars().take(40).collect::<String>(),
+            "ms": started.elapsed().as_millis() as u64,
         })),
-        Ok(Err(err)) => Err(explain_probe_error(&err, &endpoint, &model)),
-        Err(_) => Err(
-            AppError::new("provider_timeout", "连接测试超时").with_detail(format!(
-                "{PROBE_DEADLINE_SECS} 秒内没有收到任何响应。\n\
-             请求地址：{endpoint}\n\
-             模型：{model}\n\
-             可能是网络不通、地址不可达，或该服务需要代理（应用不读取系统代理）。"
-            )),
-        ),
+        Ok(Err(err)) => Err(explain_probe_error(&err, &url, model, "chat")),
+        Err(_) => Err(deadline_error(&url, model, CHAT_DEADLINE_SECS)),
     }
 }
 
-/// 界面上显示「到底请求了哪个地址」——排查时这一行比任何错误码都有用。
-fn probe_endpoint(settings: &Settings) -> String {
-    let base = settings.provider.base_url.trim();
-    match settings.provider.provider.as_str() {
-        "mock" => "本地 Mock（不联网）".to_string(),
-        "ollama" if base.is_empty() => wl_llm::chat_endpoint("http://127.0.0.1:11434/v1"),
-        _ => wl_llm::chat_endpoint(base),
-    }
+fn deadline_error(url: &str, model: &str, secs: u64) -> AppError {
+    AppError::new("provider_timeout", "这一步超时了").with_detail(format!(
+        "{secs} 秒内没有收到任何响应。\n\
+         请求地址：{url}\n\
+         模型：{model}\n\
+         提示：能连上却迟迟不回，多半是网络被限制或服务端把请求挂起了；\
+         若接口在境外，先确认当前网络能直连（应用不读取系统代理）。"
+    ))
 }
 
 /// 把 `LlmError` 翻译成「用户能照着改」的一句话。
 ///
 /// 原始错误照旧附在末尾：翻译负责指向，原文负责兜底。
-fn explain_probe_error(err: &LlmError, endpoint: &str, model: &str) -> AppError {
+fn explain_probe_error(err: &LlmError, url: &str, model: &str, step: &str) -> AppError {
     let (code, message, hint) = match err {
         LlmError::Auth => (
             "provider_auth",
             "API Key 被拒绝",
-            "检查 Key 是否完整、有没有多余空格或换行，以及该模型是否对当前账号开放。",
+            "检查 Key 是否完整、有没有多余空格或换行；DeepSeek 的 Key 以 sk- 开头，\
+             在 platform.deepseek.com/api_keys 创建。",
         ),
         LlmError::Timeout => (
             "provider_timeout",
             "请求超时",
-            "服务端没有在限时内返回。若接口在境外，先确认当前网络能直连（应用不读取系统代理）。",
+            "能连上但没在限时内返回。若接口在境外，先确认网络能直连（应用不读取系统代理）。",
         ),
         LlmError::RateLimited => (
             "provider_rate_limited",
-            "被限流",
-            "同一 Key 请求太密或额度用尽，稍后再试或换 Key。",
+            "被限流（429）",
+            "同一 Key 请求太密或并发到顶，稍后再试。",
+        ),
+        LlmError::Http { status: 402, .. } => (
+            "provider_balance",
+            "账户余额不足（402）",
+            "去 platform.deepseek.com 充值后再试；余额也能在「余额」那一步看到。",
+        ),
+        LlmError::Http { status: 404, .. } if step == "models" => (
+            "provider_not_found",
+            "找不到接口（404）",
+            "DeepSeek 的 Base URL 是 https://api.deepseek.com（也可写成 .../v1）。\
+             若填了完整的 /chat/completions 地址，请改回根地址。",
         ),
         LlmError::Http { status: 404, .. } => (
             "provider_not_found",
-            "接口地址不对（404）",
-            "Base URL 通常以 /v1 结尾，例如 https://api.deepseek.com/v1。",
+            "找不到接口（404）",
+            "Base URL 通常以 /v1 结尾，DeepSeek 则可以是 https://api.deepseek.com。",
         ),
         LlmError::Http { status: 401, .. } | LlmError::Http { status: 403, .. } => (
             "provider_auth",
             "API Key 被拒绝",
-            "检查 Key 是否完整，以及该模型是否对当前账号开放。",
+            "检查 Key 是否完整，以及该 Key 是否有权访问这个模型。",
         ),
-        LlmError::Http { status: 400, .. } => (
+        LlmError::Http { status: 400, .. } | LlmError::Http { status: 422, .. } => (
             "provider_bad_request",
-            "请求被拒绝（400）",
-            "多半是模型名不对，或该接口不接受当前参数。",
+            "参数被拒绝",
+            "多半是模型名不对。DeepSeek 现在只认 deepseek-flash 与 deepseek-v4-pro，\
+             旧的 deepseek-chat 已下线。",
         ),
         LlmError::Http { .. } => (
             "provider_http",
@@ -164,7 +242,7 @@ fn explain_probe_error(err: &LlmError, endpoint: &str, model: &str) -> AppError 
         ),
     };
 
-    let mut detail = format!("请求地址：{endpoint}\n模型：{model}\n提示：{hint}");
+    let mut detail = format!("请求地址：{url}\n模型：{model}\n提示：{hint}");
     let raw = match err {
         LlmError::Http { status, body } => format!("HTTP {status}：{}", body.trim()),
         other => other.to_string(),
@@ -180,7 +258,7 @@ fn explain_probe_error(err: &LlmError, endpoint: &str, model: &str) -> AppError 
 fn io_hint(raw: &str) -> &'static str {
     let text = raw.to_ascii_lowercase();
     if text.contains("dns") || text.contains("name or service") || text.contains("lookup") {
-        "域名解析失败：检查 Base URL 拼写，以及当前网络是否有 DNS 污染。"
+        "域名解析失败：检查 Base URL 拼写，以及当前网络的 DNS。"
     } else if text.contains("certificate") || text.contains("tls") || text.contains("handshake") {
         "TLS 握手失败：网络中间设备可能拦截了 HTTPS，换网络再试。"
     } else if text.contains("refused") {

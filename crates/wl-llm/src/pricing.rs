@@ -32,6 +32,10 @@ pub fn price_for(model: &str) -> Option<Price> {
         return Some(Price::new(0.0, 0.0));
     }
     let price = match model {
+        // DeepSeek V4（2026-12 价格，人民币 / Mtok，高峰时段）。
+        "deepseek-flash" | "deepseek-v4-flash" => Price::new(2.0, 8.0),
+        "deepseek-v4-pro" => Price::new(9.0, 27.0),
+        // 旧名保留，避免历史记录里的成本变成 unknown。
         "deepseek-chat" => Price::new(2.0, 8.0),
         "deepseek-reasoner" => Price::new(4.0, 16.0),
         "qwen-plus" => Price::new(0.8, 2.0),

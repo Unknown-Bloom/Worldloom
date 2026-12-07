@@ -11,6 +11,11 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 reqwest.workspace = true
+# 直接用自带的 Mozilla 根证书建 TLS，绕开 rustls-platform-verifier。
+# 后者在 Android 上要先调 `init_with_env`，没人调就会在第一次 HTTPS 请求里 panic
+# （"Expect rustls-platform-verifier to be initialized"）——桌面永远复现不了。
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+webpki-roots = "1"
 async-trait.workspace = true
 tracing.workspace = true
 # 仅用于 JSON Schema 子集的 `pattern` 关键字校验；工作区已有该依赖。

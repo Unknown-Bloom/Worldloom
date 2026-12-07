@@ -7,14 +7,14 @@
   import Icon from '../lib/components/Icon.svelte';
 
   const providers: { value: ProviderKind; name: string; desc: string }[] = [
-    { value: 'deepseek', name: 'DeepSeek', desc: '国内直连，deepseek-chat' },
+    { value: 'deepseek', name: 'DeepSeek', desc: '国内直连，deepseek-flash' },
     { value: 'openai', name: 'OpenAI 兼容', desc: '任意 base_url 与模型名' },
     { value: 'ollama', name: '本地 Ollama', desc: '本机推理，不走网络' },
     { value: 'mock', name: '内置演示', desc: 'Mock 模型，不花钱' }
   ];
 
   const defaults: Record<ProviderKind, { baseUrl: string; model: string }> = {
-    deepseek: { baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+    deepseek: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash' },
     openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4.1-mini' },
     ollama: { baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b' },
     mock: { baseUrl: 'http://127.0.0.1:11434/v1', model: 'worldloom-mock-1' }
@@ -33,11 +33,23 @@
   let testing = $state(false);
   let confirmingClear = $state(false);
   let confirmTimer: ReturnType<typeof setTimeout> | null = null;
-  /** 连接测试的结果条：成功显示耗时，失败显示地址与原因，常驻到下次测试。 */
+  /** 分步探测：一步一亮，卡在哪一步看得见。 */
+  let steps = $state<ProbeStep[]>([]);
+  /** 总结论，常驻到下次测试。 */
   let probe = $state<{ ok: boolean; title: string; body: string } | null>(null);
   /** 已经等了几秒。按钮上要有数字在动，否则用户会以为点空了。 */
   let elapsed = $state(0);
   let ticker: ReturnType<typeof setInterval> | null = null;
+
+  type ProbeKey = 'models' | 'balance' | 'chat';
+  type ProbeState = 'pending' | 'running' | 'ok' | 'warn' | 'fail' | 'skip';
+  interface ProbeStep {
+    key: ProbeKey;
+    label: string;
+    state: ProbeState;
+    ms?: number;
+    detail?: string;
+  }
 
   const dirty = $derived(settings ? JSON.stringify(settings) !== snapshot : false);
 
@@ -107,50 +119,115 @@
     }
   }
 
+  const probeLabels: Record<ProbeKey, string> = {
+    models: '接口连通 · 鉴权',
+    balance: '账户余额',
+    chat: '对话补全'
+  };
+
+  interface ProbeResult {
+    mock?: boolean;
+    ms?: number;
+    url?: string;
+    models?: string[];
+    modelFound?: boolean;
+    supported?: boolean;
+    balance?: { available: boolean; currency: string; total: string };
+    message?: string;
+  }
+
+  function blankSteps(): ProbeStep[] {
+    return (['models', 'balance', 'chat'] as ProbeKey[]).map((key) => ({
+      key,
+      label: probeLabels[key],
+      state: 'pending' as ProbeState
+    }));
+  }
+
+  function patchStep(key: ProbeKey, patch: Partial<ProbeStep>): void {
+    steps = steps.map((step) => (step.key === key ? { ...step, ...patch } : step));
+  }
+
   async function testConnection(): Promise<void> {
     if (!settings || testing) return;
     testing = true;
     probe = null;
     elapsed = 0;
+    steps = blankSteps();
     stopTicker();
     ticker = setInterval(() => {
       elapsed += 1;
     }, 1000);
     try {
       if (!isTauri) {
-        await new Promise((resolve) => setTimeout(resolve, 400));
-        probe = {
-          ok: true,
-          title: '演示模式',
-          body: '浏览器里不会发真实请求，打包成应用后才会连模型。'
-        };
+        steps = [{ key: 'chat', label: '浏览器演示', state: 'ok', detail: '浏览器里不发起真实请求' }];
+        probe = { ok: true, title: '演示模式', body: '打包成应用后才会连模型。' };
         return;
       }
-      // 带上界面上当前的值：刚填的 key 还没保存，测试应该测它而不是库里那份。
-      const result = await invoke<{
-        ok: boolean;
-        provider: string;
-        model: string;
-        endpoint: string;
-        latencyMs: number;
-        message: string;
-      }>('provider_test', { settings });
-      probe = {
-        ok: true,
-        title: `连接成功 · ${result.latencyMs} ms`,
-        body: [
-          `服务：${result.provider}`,
-          `模型：${result.model}`,
-          `地址：${result.endpoint}`,
-          `回声：${result.message || '（空）'}`
-        ].join('\n')
-      };
+      const startedAt = Date.now();
+      // 1. GET /models：一次验完 DNS、TCP、TLS、鉴权，还能核对模型名
+      const models = await runStep('models');
+      if (models.mock) {
+        steps = steps.map((step) => ({
+          ...step,
+          state: 'ok' as ProbeState,
+          detail: '内置演示，不联网'
+        }));
+        probe = { ok: true, title: '内置演示 · 不联网', body: 'Mock 模型固定剧本，不需要 API Key。' };
+        return;
+      }
+      const listed = models.models ?? [];
+      if (models.modelFound === false && listed.length > 0) {
+        patchStep('models', {
+          state: 'warn',
+          detail: `当前模型「${settings.provider.model}」不在可用列表里：${listed.join(' / ')}`
+        });
+      }
+      // 2. GET /user/balance：余额为零时后面必然 402，先看一眼
+      const balance = await runStep('balance');
+      if (balance.supported && balance.balance && !balance.balance.available) {
+        patchStep('balance', {
+          state: 'warn',
+          detail: `余额 ${balance.balance.total} ${balance.balance.currency} · 账户不可用，需充值`
+        });
+      }
+      // 3. 真正发一次最小对话，确认能出字
+      await runStep('chat');
+      probe = { ok: true, title: `连接成功 · ${Date.now() - startedAt} ms`, body: '三步都通了。' };
     } catch (error) {
+      steps = steps.map((step) =>
+        step.state === 'pending' ? { ...step, state: 'skip' as ProbeState } : step
+      );
       probe = { ok: false, ...explainProbe(error) };
     } finally {
       testing = false;
       stopTicker();
     }
+  }
+
+  async function runStep(key: ProbeKey): Promise<ProbeResult> {
+    patchStep(key, { state: 'running' });
+    try {
+      const result = await invoke<ProbeResult>('provider_probe', { settings, step: key });
+      patchStep(key, { state: 'ok', ms: result.ms, detail: describeStep(key, result) });
+      return result;
+    } catch (error) {
+      patchStep(key, { state: 'fail', detail: explainProbe(error).title });
+      throw error;
+    }
+  }
+
+  function describeStep(key: ProbeKey, result: ProbeResult): string {
+    if (result.mock) return '内置演示，不联网';
+    if (key === 'models') {
+      const listed = result.models ?? [];
+      return listed.length ? `${listed.length} 个模型 · ${listed.join(' / ')}` : '接口通了，但没返回模型列表';
+    }
+    if (key === 'balance') {
+      if (!result.supported) return '该服务没有余额接口，跳过';
+      return result.balance ? `${result.balance.total} ${result.balance.currency}` : '';
+    }
+    return `回：${result.message || '（空）'}`;
   }
 
   /** 把 `{ code, message, detail }` 拆成标题与正文；detail 里已经写清地址、模型和该怎么改。 */
@@ -243,9 +320,28 @@
       </button>
 
       {#if testing}
-        <p class="probe-tip">
-          {elapsed < 8 ? '正在握手并等待回复，通常 1–3 秒' : '网络较慢，最多等 18 秒就出结论'}
-        </p>
+        <p class="probe-tip">正在逐步试探 · {elapsed}s</p>
+      {/if}
+
+      {#if steps.length > 0}
+        <ol class="probe-steps">
+          {#each steps as step (step.key)}
+            <li class="probe-step" data-state={step.state}>
+              <span class="probe-dot" aria-hidden="true"></span>
+              <span class="probe-step-name">{step.label}</span>
+              <span class="probe-step-meta">
+                {#if step.state === 'running'}{elapsed}s
+                {:else if step.ms !== undefined}{step.ms} ms
+                {:else if step.state === 'skip'}跳过
+                {:else if step.state === 'pending'}待测
+                {/if}
+              </span>
+              {#if step.detail}
+                <span class="probe-step-detail">{step.detail}</span>
+              {/if}
+            </li>
+          {/each}
+        </ol>
       {/if}
 
       {#if probe}
@@ -476,6 +572,85 @@
     color: var(--ink-3);
     text-align: center;
     font-variant-numeric: tabular-nums;
+  }
+
+  .probe-steps {
+    margin: 12px 0 0;
+    padding: 0;
+    list-style: none;
+    border-top: 1px solid var(--hairline);
+  }
+
+  .probe-step {
+    display: grid;
+    grid-template-columns: 12px 1fr auto;
+    column-gap: 8px;
+    row-gap: 2px;
+    padding: 8px 2px;
+    border-bottom: 1px solid var(--hairline);
+    font-family: var(--sans);
+    font-size: 11px;
+    color: var(--ink-2);
+  }
+
+  .probe-step[data-state='skip'],
+  .probe-step[data-state='pending'] {
+    opacity: 0.55;
+  }
+
+  .probe-dot {
+    width: 6px;
+    height: 6px;
+    margin-top: 5px;
+    border: 1px solid var(--hairline-strong);
+    border-radius: 50%;
+  }
+
+  .probe-step[data-state='running'] .probe-dot {
+    border-color: var(--ochre);
+    background: var(--ochre);
+    animation: probe-pulse 1s infinite;
+  }
+
+  .probe-step[data-state='ok'] .probe-dot {
+    border-color: var(--moss);
+    background: var(--moss);
+  }
+
+  .probe-step[data-state='warn'] .probe-dot {
+    border-color: var(--ochre);
+    background: var(--ochre);
+  }
+
+  .probe-step[data-state='fail'] .probe-dot {
+    border-color: var(--cinnabar);
+    background: var(--cinnabar);
+  }
+
+  .probe-step-meta {
+    align-self: center;
+    font-family: var(--mono);
+    font-size: 9.5px;
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .probe-step-detail {
+    grid-column: 2 / -1;
+    font-size: 9.5px;
+    line-height: 1.65;
+    color: var(--ink-3);
+    word-break: break-word;
+  }
+
+  .probe-step[data-state='fail'] .probe-step-detail {
+    color: var(--cinnabar);
+  }
+
+  @keyframes probe-pulse {
+    50% {
+      opacity: 0.25;
+    }
   }
 
   .probe {
