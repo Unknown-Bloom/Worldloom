@@ -168,7 +168,8 @@ async function walkAndroidDir(
     stats.files += 1;
     if (stats.names.length < 8) stats.names.push(entry.name);
     if (!SUPPORTED.test(entry.name)) continue;
-    if ((entry.byteLength ?? 0) > MAX_FILE_BYTES) continue;
+    const byteLength = (entry as { byteLength?: number }).byteLength ?? 0;
+    if (byteLength > MAX_FILE_BYTES) continue;
     try {
       const bytesBase64 = await fs.readFileAsBase64(entryUri);
       out.push({ name: entry.name, relativePath: path, bytesBase64 });
