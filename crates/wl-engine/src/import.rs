@@ -16,6 +16,8 @@ pub struct ImportChapter {
     pub idx: i32,
     pub title: String,
     pub body: String,
+    /// 来自「编辑区 / 草稿」的章节：落在正文末尾，标记为草稿，方便接着写但不会冒充定稿。
+    pub draft: bool,
 }
 
 pub struct ImportOptions {
@@ -174,7 +176,11 @@ pub async fn run_import(
             body_md: ch.body.clone(),
             word_count: words,
             content_hash: hash,
-            status: ChapterStatus::Final,
+            status: if ch.draft {
+                ChapterStatus::Draft
+            } else {
+                ChapterStatus::Final
+            },
             origin: Origin::Imported,
             created_at: chrono::Utc::now().to_rfc3339(),
         })?;

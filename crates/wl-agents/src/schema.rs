@@ -37,6 +37,7 @@ pub fn for_task(task: &str) -> Value {
         "auditor" => auditor(),
         "advocate" => advocate(),
         "archivist" => archivist(),
+        "import_plan" => import_plan(),
         "import_extract" => import_extract(),
         "reconcile" => reconcile(),
         _ => json!({"type": "object"}),
@@ -485,6 +486,37 @@ pub fn archivist() -> Value {
     })
 }
 
+/// ImportPlan / Librarian。
+pub fn import_plan() -> Value {
+    json!({
+        "type": "object",
+        "required": ["title", "premise", "genre", "tags", "tone", "files", "notes"],
+        "properties": {
+            "title": {"type": "string"},
+            "premise": {"type": "string"},
+            "genre": {"type": "string"},
+            "tags": {"type": "array", "items": {"type": "string"}},
+            "tone": {"type": "string"},
+            "notes": {"type": "string"},
+            "files": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["path", "role", "reason"],
+                    "properties": {
+                        "path": {"type": "string"},
+                        "role": {
+                            "type": "string",
+                            "enum": ["settings", "manuscript", "draft", "ignore"]
+                        },
+                        "reason": {"type": "string"}
+                    }
+                }
+            }
+        }
+    })
+}
+
 /// ImportExtract。
 pub fn import_extract() -> Value {
     json!({
@@ -594,6 +626,7 @@ mod tests {
             "auditor",
             "advocate",
             "archivist",
+            "import_plan",
             "import_extract",
             "reconcile",
         ] {

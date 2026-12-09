@@ -17,6 +17,7 @@ fn row_to_world(row: &Row<'_>) -> rusqlite::Result<World> {
         title: row.get(1)?,
         premise: row.get(2)?,
         genre: row.get(3)?,
+        tags: util::parse_json(row.get(9)?)?,
         tone: row.get(4)?,
         entry_mode: util::parse_enum(row.get(5)?)?,
         canon_rules: util::parse_json(row.get(6)?)?,
@@ -26,7 +27,7 @@ fn row_to_world(row: &Row<'_>) -> rusqlite::Result<World> {
 }
 
 const SELECT_WORLD: &str =
-    "SELECT id,title,premise,genre,tone,entry_mode,canon_rules,config,created_at FROM worlds";
+    "SELECT id,title,premise,genre,tone,entry_mode,canon_rules,config,created_at,tags FROM worlds";
 
 impl Db {
     /// 新建世界。`last_applied_chapter` 初始化为 0（空状态）。
@@ -34,8 +35,8 @@ impl Db {
         let conn = self.conn()?;
         conn.execute(
             "INSERT INTO worlds
-               (id,title,premise,genre,tone,entry_mode,canon_rules,config,created_at,updated_at,last_applied_chapter)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?9,0)",
+               (id,title,premise,genre,tone,entry_mode,canon_rules,config,created_at,updated_at,last_applied_chapter,tags)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?9,0,?10)",
             params![
                 w.id,
                 w.title,
@@ -46,6 +47,7 @@ impl Db {
                 util::json_str(&w.canon_rules)?,
                 util::json_str(&w.config)?,
                 w.created_at,
+                util::json_str(&w.tags)?,
             ],
         )?;
         Ok(())
@@ -69,6 +71,31 @@ impl Db {
         let conn = self.conn()?;
         let sql = format!("{SELECT_WORLD} WHERE id = ?1");
         Ok(conn.query_row(&sql, params![id], row_to_world).optional()?)
+    }
+
+    /// 覆写世界的展示元信息（书名 / 前提 / 类型 / 标签 / 基调）。
+    ///
+    /// 导入规划完成后由宿主调用：Agent 从稿子里总结出的书名与标签要落在这里，
+    /// 而不是塞进 `config` —— 书架与详情页都直接读这些列。
+    pub fn update_world_meta(&self, w: &World) -> Result<(), StoreError> {
+        let conn = self.conn()?;
+        conn.execute(
+            "UPDATE worlds
+             SET title = ?1, premise = ?2, genre = ?3, tone = ?4, tags = ?5,
+                 entry_mode = ?6, updated_at = ?7
+             WHERE id = ?8",
+            params![
+                w.title,
+                w.premise,
+                w.genre,
+                w.tone,
+                util::json_str(&w.tags)?,
+                util::enum_str(&w.entry_mode)?,
+                util::now_rfc3339(),
+                w.id,
+            ],
+        )?;
+        Ok(())
     }
 
     /// 覆写世界的 `config`（合并由调用方负责）。
@@ -118,6 +145,9 @@ impl Db {
                 params![id],
             )?;
         }
+        // FTS5 是虚表，不在 CHILD_TABLES 里用普通表的方式管理；漏掉它会让
+        // 已删除世界的段落继续出现在检索结果里。
+        tx.execute("DELETE FROM memory_fts WHERE world_id = ?1", params![id])?;
         tx.execute("DELETE FROM worlds WHERE id = ?1", params![id])?;
         tx.commit()?;
         Ok(())

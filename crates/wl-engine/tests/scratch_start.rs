@@ -25,6 +25,7 @@ fn scratch_world() -> World {
         title: "空世界".into(),
         premise: "一座靠记忆交易的城市，抄写员被抹去了名字。".into(),
         genre: "幻想".into(),
+        tags: vec!["幻想".into()],
         tone: "克制".into(),
         entry_mode: EntryMode::Scratch,
         canon_rules: Vec::new(),

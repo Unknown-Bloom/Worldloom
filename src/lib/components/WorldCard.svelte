@@ -7,18 +7,73 @@
 
   interface Props {
     world: World;
+    /** 长按（约 550ms）回调；用于打开删除确认。 */
+    onlongpress?: (world: World) => void;
   }
-  let { world }: Props = $props();
+  let { world, onlongpress }: Props = $props();
 
   const entryLabel = $derived(world.entryMode === 'import' ? '导入续写' : '从零孵化');
+  const tags = $derived((world.tags ?? []).filter((tag) => tag !== world.genre).slice(0, 3));
+
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let longPressed = false;
+  let origin = { x: 0, y: 0 };
+
+  function clearTimer(): void {
+    if (timer) clearTimeout(timer);
+    timer = null;
+  }
+
+  function ondown(event: PointerEvent): void {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    longPressed = false;
+    origin = { x: event.clientX, y: event.clientY };
+    clearTimer();
+    timer = setTimeout(() => {
+      timer = null;
+      longPressed = true;
+      if (typeof navigator !== 'undefined' && 'vibrate' in navigator) navigator.vibrate?.(12);
+      onlongpress?.(world);
+    }, 550);
+  }
+
+  function onmove(event: PointerEvent): void {
+    if (!timer) return;
+    if (Math.abs(event.clientX - origin.x) > 10 || Math.abs(event.clientY - origin.y) > 10) {
+      clearTimer();
+    }
+  }
+
+  function onclick(event: MouseEvent): void {
+    if (!longPressed) return;
+    event.preventDefault();
+    event.stopPropagation();
+    longPressed = false;
+  }
 </script>
 
-<a class="card card--link world" href={href(`/world/${world.id}`)} aria-label={`进入世界：${world.title}`}>
+<a
+  class="card card--link world"
+  href={href(`/world/${world.id}`)}
+  aria-label={`进入世界：${world.title}；长按可删除`}
+  onpointerdown={ondown}
+  onpointermove={onmove}
+  onpointerup={clearTimer}
+  onpointercancel={clearTimer}
+  onpointerleave={clearTimer}
+  onclick={onclick}
+  oncontextmenu={(event) => event.preventDefault()}
+>
   <div class="world-head">
     <div class="world-titles">
       <div class="world-meta">
         <Badge label={entryLabel} tone={world.entryMode} />
-        <span class="world-genre">{world.genre}</span>
+        <span class="world-genre">{world.genre || '未分类'}</span>
+        {#if tags.length > 0}
+          <span class="world-tags">
+            {#each tags as tag (tag)}<span class="world-tag">{tag}</span>{/each}
+          </span>
+        {/if}
       </div>
       <h2 class="world-title">{world.title}</h2>
     </div>
@@ -45,6 +100,9 @@
     padding: 16px 16px 14px;
     color: var(--ink);
     text-decoration: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
   }
 
   .world-head {
@@ -61,8 +119,27 @@
   .world-meta {
     display: flex;
     align-items: center;
-    gap: 8px;
+    flex-wrap: wrap;
+    gap: 6px 8px;
     margin-bottom: 6px;
+  }
+
+  .world-tags {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .world-tag {
+    padding: 1px 6px;
+    border: 1px solid var(--hairline);
+    border-radius: 2px;
+    font-family: var(--sans);
+    font-size: 9.5px;
+    letter-spacing: 0.04em;
+    color: var(--ink-2);
+    background: rgba(27, 26, 23, 0.025);
   }
 
   .world-genre {

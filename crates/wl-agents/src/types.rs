@@ -597,6 +597,74 @@ pub struct ImportOutput {
     pub hooks: Vec<ImportHook>,
 }
 
+// ------------------------- 导入规划（Librarian） -------------------------
+
+/// 一份稿子在导入计划里的角色。
+///
+/// - `settings`：设定集 / 人物卡 / 大纲 / 世界观资料，作为 canon 对齐依据；
+/// - `manuscript`：已定稿正文，切章后进入状态层；
+/// - `draft`：编辑区里的草稿或尚未并入正文的片段，接在正文之后、标记为草稿；
+/// - `ignore`：与本书无关的文件。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportFileRole {
+    Settings,
+    Manuscript,
+    Draft,
+    Ignore,
+}
+
+impl ImportFileRole {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "settings" | "setting" | "设定" | "设定集" => Some(Self::Settings),
+            "manuscript" | "正文" | "main" => Some(Self::Manuscript),
+            "draft" | "drafts" | "草稿" | "编辑区" => Some(Self::Draft),
+            "ignore" | "skip" | "无关" => Some(Self::Ignore),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Settings => "settings",
+            Self::Manuscript => "manuscript",
+            Self::Draft => "draft",
+            Self::Ignore => "ignore",
+        }
+    }
+}
+
+/// 模型对单个文件的归类。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ImportPlanFile {
+    /// 输入里给出的文件路径，模型必须原样回抄。
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub reason: String,
+}
+
+/// Librarian 的导入规划：先理清文件，再总结这本书该怎么归档。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ImportPlanOutput {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub premise: String,
+    #[serde(default)]
+    pub genre: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub tone: String,
+    #[serde(default)]
+    pub files: Vec<ImportPlanFile>,
+    #[serde(default)]
+    pub notes: String,
+}
+
 /// 对齐报告：冲突。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ConflictDraft {

@@ -344,4 +344,11 @@ CREATE TABLE IF NOT EXISTS pm_messages (
 );
 CREATE INDEX IF NOT EXISTS ix_pm_messages_world ON pm_messages(world_id, created_at);
 "#,
+    /* v4：世界支持多标签。
+     *
+     * 原来只有单值 `genre`，而实际作品往往是「硬科幻 + BL + 群像」这种复合类型。
+     * 保留 `genre` 作主类型，新增 `tags` JSON 数组存完整标签；旧行默认空数组。 */
+    r#"
+ALTER TABLE worlds ADD COLUMN tags TEXT NOT NULL DEFAULT '[]';
+"#,
 ];

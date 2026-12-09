@@ -1,14 +1,30 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
-  import type { ImportPreview, ImportReport, JobProgressPayload } from '../lib/types';
+  import { onDestroy, onMount } from 'svelte';
+  import type {
+    ImportFileRole,
+    ImportMeta,
+    ImportPlan,
+    ImportPlanFile,
+    ImportReport,
+    JobProgressPayload,
+    WorldDetail
+  } from '../lib/types';
   import { invoke, listen, type UnlistenFn, errorText } from '../lib/bridge';
   import { navigate } from '../lib/router.svelte';
   import { rememberWorld } from '../lib/session.svelte';
   import { toast } from '../lib/toast.svelte';
   import { fmtNum, fmtWords, fmtCny } from '../lib/labels';
+  import {
+    filesToPayload,
+    parseTags,
+    takePendingImport,
+    textToPendingFile,
+    type PendingFile
+  } from '../lib/pending';
   import TopBar from '../lib/components/TopBar.svelte';
   import ImportReportView from '../lib/components/ImportReportView.svelte';
   import Icon from '../lib/components/Icon.svelte';
+  import Badge from '../lib/components/Badge.svelte';
 
   interface Props {
     worldId: string;
@@ -22,69 +38,227 @@
     costCny: number;
   }
 
-  const steps = ['选文件', '切章预览', '对齐报告'];
+  const steps = ['选稿', '切章预览', '对齐报告'];
   const stages = [
-    { key: 'parse', label: '切章与归一化' },
+    { key: 'parse', label: '整理章节与设定' },
     { key: 'extract', label: '抽取实体 · 事实' },
     { key: 'reconcile', label: '对齐与裁决' },
     { key: 'baseline', label: '锁定基线' },
-    { key: 'prime', label: '生成续写启动包' }
+    { key: 'done', label: '完成' }
+  ];
+  const roles: { value: ImportFileRole; label: string }[] = [
+    { value: 'settings', label: '设定集' },
+    { value: 'manuscript', label: '正文' },
+    { value: 'draft', label: '编辑区草稿' },
+    { value: 'ignore', label: '忽略' }
   ];
 
   let step = $state(1);
-  let preview = $state<ImportPreview | null>(null);
-  let previewLoading = $state(false);
+  let world = $state<WorldDetail | null>(null);
+  let plan = $state<ImportPlan | null>(null);
+  let planning = $state(false);
+  let refreshing = $state(false);
+  let planError = $state('');
+  let hint = $state('');
+  let selectedFiles = $state<PendingFile[]>([]);
+  let editingText = $state('');
+  let editingBusy = $state(false);
   let dragging = $state(false);
   let pattern = $state('^第[零一二三四五六七八九十百千0-9]+[章回节卷]');
   let settingsText = $state('');
+  let extraSettings = $state('');
+  let settingsOpen = $state(false);
+  let tagsText = $state('');
   let excluded = $state<Set<number>>(new Set());
   let running = $state(false);
+  let completed = $state(false);
+  let jobError = $state('');
   let progress = $state<ProgressView | null>(null);
   let report = $state<ImportReport | null>(null);
   let jobId = '';
   let unlisten: UnlistenFn | null = null;
   let unlistenError: UnlistenFn | null = null;
 
+  let meta = $state<ImportMeta>({
+    title: '',
+    premise: '',
+    genre: '',
+    tags: [],
+    tone: ''
+  });
+
   const included = $derived(
-    preview ? preview.chapters.filter((chapter) => !excluded.has(chapter.idx)) : []
+    plan ? plan.chapters.filter((chapter) => !excluded.has(chapter.idx)) : []
   );
   const totalWords = $derived(included.reduce((sum, chapter) => sum + chapter.wordCount, 0));
   const estimatedCost = $derived((totalWords / 100000) * 0.9);
   const activeStage = $derived(
     progress ? stages.findIndex((stage) => stage.key === progress?.stage) : -1
   );
+  const tagPreview = $derived(parseTags(tagsText));
+  const draftCount = $derived(plan ? plan.chapters.filter((c) => c.draft).length : 0);
+  const includedDrafts = $derived(included.filter((c) => c.draft).length);
+  const fileCounts = $derived({
+    settings: plan ? plan.files.filter((f) => f.role === 'settings').length : 0,
+    manuscript: plan ? plan.files.filter((f) => f.role === 'manuscript').length : 0,
+    draft: plan ? plan.files.filter((f) => f.role === 'draft').length : 0,
+    ignore: plan ? plan.files.filter((f) => f.role === 'ignore').length : 0
+  });
+
+  onMount(() => {
+    void boot();
+  });
 
   onDestroy(() => {
     unlisten?.();
     unlistenError?.();
   });
 
-  async function handlePath(path: string): Promise<void> {
-    previewLoading = true;
+  async function boot(): Promise<void> {
     try {
-      const result = await invoke<ImportPreview>('import_preview', { path });
-      preview = result;
-      excluded = new Set();
-      toast(`已识别 ${result.format} · ${result.encoding} · ${fmtWords(result.wordCount)}`);
-    } catch (error) {
-      toast(`读不动这个文件：${errorText(error)}`, 'error');
-    } finally {
-      previewLoading = false;
+      world = await invoke<WorldDetail>('world_get', { id: worldId });
+    } catch {
+      /* 世界信息读不到不影响导入，顶栏显示默认名 */
+    }
+    const carried = takePendingImport(worldId);
+    if (carried && carried.files.length > 0) {
+      hint = carried.hint;
+      selectedFiles = carried.files;
+      await planFiles(carried.files, carried.hint);
     }
   }
 
-  function onFile(event: Event): void {
+  async function planFiles(files: PendingFile[], extraHint = hint): Promise<void> {
+    planning = true;
+    planError = '';
+    try {
+      const result = await invoke<ImportPlan>('import_plan', {
+        files,
+        hint: extraHint,
+        useAgent: true
+      });
+      applyPlan(result);
+      toast(
+        result.usedAgent
+          ? `Agent 已理清 ${result.files.length} 个文件`
+          : `已按本地规则理清 ${result.files.length} 个文件`
+      );
+    } catch (error) {
+      planError = errorText(error);
+      toast(`规划失败：${planError}`, 'error');
+    } finally {
+      planning = false;
+    }
+  }
+
+  function applyPlan(result: ImportPlan): void {
+    plan = result;
+    // 用户在新建世界里手填过的元信息优先；占位值则让 Agent 的书名/类型接管。
+    const existing = world;
+    const usable = (value: string | undefined, placeholder: string[]) => {
+      const text = (value ?? '').trim();
+      return text && !placeholder.includes(text) ? text : '';
+    };
+    meta = {
+      title: usable(existing?.title, ['未命名世界']) || result.title,
+      premise: usable(existing?.premise, []) || result.premise,
+      genre: usable(existing?.genre, ['未分类', '未定']) || result.genre,
+      tags: result.tags,
+      tone: usable(existing?.tone, ['未定']) || result.tone
+    };
+    const merged = [...(existing?.tags ?? []), ...result.tags];
+    tagsText = [...new Set(merged)].join(' + ');
+    settingsText = result.settingsText;
+    excluded = new Set();
+    step = 1;
+  }
+
+  async function refreshPreview(): Promise<void> {
+    if (!plan) return;
+    refreshing = true;
+    try {
+      const result = await invoke<ImportPlan>('import_resplit', {
+        sessionId: plan.sessionId,
+        pattern,
+        roles: plan.files.map((file) => ({ path: file.path, role: file.role }))
+      });
+      // 保留用户在元信息上的修改，只刷新文件归类的后果。
+      plan = { ...plan, ...result, title: plan.title, premise: plan.premise, genre: plan.genre, tags: plan.tags, tone: plan.tone };
+      settingsText = result.settingsText;
+      excluded = new Set();
+    } catch (error) {
+      toast(`重新切分失败：${errorText(error)}`, 'error');
+    } finally {
+      refreshing = false;
+    }
+  }
+
+  async function changeRole(file: ImportPlanFile, role: ImportFileRole): Promise<void> {
+    if (!plan) return;
+    file.role = role;
+    await refreshPreview();
+  }
+
+  async function onFolder(event: Event): Promise<void> {
     const input = event.currentTarget as HTMLInputElement;
-    const file = input.files?.[0];
-    if (file) void handlePath(file.name);
+    const files = input.files;
     input.value = '';
+    if (!files || files.length === 0) return;
+    await selectFiles(files);
+  }
+
+  async function onFiles(event: Event): Promise<void> {
+    const input = event.currentTarget as HTMLInputElement;
+    const files = input.files;
+    input.value = '';
+    if (!files || files.length === 0) return;
+    await selectFiles(files);
+  }
+
+  async function selectFiles(files: FileList): Promise<void> {
+    planning = true;
+    planError = '';
+    try {
+      const payload = await filesToPayload(files);
+      if (payload.length === 0) {
+        toast('这些文件都不是 txt / md / docx / epub', 'error');
+        planning = false;
+        return;
+      }
+      selectedFiles = payload;
+      await planFiles(payload);
+    } catch (error) {
+      planning = false;
+      planError = errorText(error);
+      toast(`读不动这些文件：${planError}`, 'error');
+    }
+  }
+
+  /** 编辑区里还没并进正文的片段：包成虚拟草稿文件，与文件夹里的稿子一起规划。 */
+  async function addEditingDraft(): Promise<void> {
+    const text = editingText.trim();
+    if (!text || editingBusy) return;
+    editingBusy = true;
+    try {
+      const count = selectedFiles.filter((file) =>
+        file.relativePath.startsWith('编辑区草稿/')
+      ).length;
+      const draft = textToPendingFile(`编辑区片段_${count + 1}.txt`, text);
+      const files = [...selectedFiles, draft];
+      selectedFiles = files;
+      editingText = '';
+      await planFiles(files);
+      toast('编辑区草稿已并入规划，会接在正文末尾并标记为草稿');
+    } finally {
+      editingBusy = false;
+    }
   }
 
   function onDrop(event: DragEvent): void {
     event.preventDefault();
     dragging = false;
-    const file = event.dataTransfer?.files?.[0];
-    if (file) void handlePath(file.name);
+    const files = event.dataTransfer?.files;
+    if (files && files.length > 0) void selectFiles(files);
   }
 
   function toggleExclude(idx: number): void {
@@ -94,33 +268,18 @@
     excluded = next;
   }
 
-  async function resplit(): Promise<void> {
-    if (!preview) return;
-    previewLoading = true;
-    try {
-      const result = await invoke<ImportPreview>('import_preview', {
-        path: preview.path,
-        pattern
-      });
-      preview = result;
-      toast('已按新规则重新切分');
-    } catch (error) {
-      toast(`切分失败：${errorText(error)}`, 'error');
-    } finally {
-      previewLoading = false;
-    }
-  }
-
   async function startImport(): Promise<void> {
-    if (!preview) return;
+    if (!plan) return;
     step = 3;
     running = true;
+    completed = false;
+    jobError = '';
     report = null;
     progress = null;
     jobId = '';
 
     unlisten?.();
-    unlisten = await listen<JobProgressPayload>('job://progress', async (payload) => {
+    unlisten = await listen<JobProgressPayload>('job://progress', (payload) => {
       if (jobId && payload.jobId !== jobId) return;
       progress = {
         stage: payload.stage,
@@ -130,13 +289,8 @@
       };
       if (payload.progress >= 100) {
         running = false;
-        try {
-          const job = await invoke<{ report?: ImportReport }>('job_status', { jobId: payload.jobId });
-          report = job.report ?? null;
-          if (report) toast(`对齐完成：${report.conflicts.length} 处冲突待裁决`);
-        } catch {
-          toast('报告读取失败，请稍后在问题页查看', 'error');
-        }
+        completed = true;
+        void fetchReport(payload.jobId);
       }
     });
 
@@ -144,20 +298,51 @@
     unlistenError = await listen<{ jobId: string; message: string }>('job://error', (payload) => {
       if (jobId && payload.jobId !== jobId) return;
       running = false;
+      jobError = payload.message;
       toast(`导入失败：${payload.message}`, 'error');
     });
 
     try {
-      const result = await invoke<{ jobId: string }>('import_run', {
+      const result = await invoke<{ jobId: string }>('import_run_plan', {
         worldId,
-        path: preview.path,
+        sessionId: plan.sessionId,
         pattern,
-        settingsText
+        settingsText: [settingsText, extraSettings]
+          .map((text) => text.trim())
+          .filter(Boolean)
+          .join('\n\n'),
+        roles: plan.files.map((file) => ({ path: file.path, role: file.role })),
+        exclude: [...excluded],
+        meta: {
+          title: meta.title,
+          premise: meta.premise,
+          genre: meta.genre,
+          tags: parseTags(tagsText),
+          tone: meta.tone
+        }
       });
       jobId = result.jobId;
     } catch (error) {
       running = false;
+      step = 2;
       toast(`导入未能开始：${errorText(error)}`, 'error');
+    }
+  }
+
+  /** 进度 100% 时后端可能刚写完报告；短轮询几次，避免报告页空白。 */
+  async function fetchReport(id: string, tries = 8): Promise<void> {
+    for (let i = 0; i < tries; i += 1) {
+      try {
+        const job = await invoke<{ report?: ImportReport }>('job_status', { jobId: id });
+        if (job.report) {
+          report = job.report;
+          toast(`对齐完成：${job.report.conflicts.length} 处冲突待裁决`);
+          return;
+        }
+      } catch {
+        /* 任务可能还在收尾，继续等 */
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
     }
   }
 
@@ -166,10 +351,14 @@
     toast('世界已接手，从末章接着写');
     navigate(`/world/${worldId}`);
   }
+
+  function roleLabel(role: ImportFileRole): string {
+    return roles.find((r) => r.value === role)?.label ?? role;
+  }
 </script>
 
 <div class="wrap page import-page">
-  <TopBar title="导入与续写" eyebrow="IMPORT · 入口 B" back={`/world/${worldId}`} />
+  <TopBar title={world?.title ? `${world.title} · 导入` : '导入与续写'} eyebrow="IMPORT · 入口 B" back={`/world/${worldId}`} />
 
   <ol class="steps" aria-label="导入步骤">
     {#each steps as label, index}
@@ -183,95 +372,288 @@
 
   {#if step === 1}
     <section class="panel">
-      <p class="lead">把已经写下的部分交给织机。它不重写，只读懂。</p>
+      <p class="lead">
+        把已经写下的部分交给织机。整个文件夹也行：Agent 会先分清设定集、正文和编辑区里的草稿，
+        再从稿子里取名、总结标签。
+      </p>
 
-      <label
-        class="drop"
-        class:dragging
-        ondragover={(event) => {
-          event.preventDefault();
-          dragging = true;
-        }}
-        ondragleave={() => (dragging = false)}
-        ondrop={onDrop}
-      >
-        <input
-          class="file-input"
-          type="file"
-          accept=".txt,.md,.docx,.epub"
-          aria-label="选择小说文件"
-          onchange={onFile}
-        />
-        <span class="drop-icon"><Icon name="upload" size={26} /></span>
-        <span class="drop-title">{previewLoading ? '正在识别编码…' : '拖入或点击选择文件'}</span>
-        <span class="drop-hint">TXT · Markdown · DOCX · EPUB，自动识别 UTF-8 / GBK</span>
-      </label>
+      {#if !plan}
+        <label
+          class="drop"
+          class:dragging
+          ondragover={(event) => {
+            event.preventDefault();
+            dragging = true;
+          }}
+          ondragleave={() => (dragging = false)}
+          ondrop={onDrop}
+        >
+          <input
+            class="file-input"
+            type="file"
+            multiple
+            webkitdirectory
+            aria-label="选择小说文件夹"
+            onchange={onFolder}
+          />
+          <span class="drop-icon"><Icon name="folder" size={26} /></span>
+          <span class="drop-title">{planning ? 'Agent 正在读你的稿子…' : '选择小说文件夹'}</span>
+          <span class="drop-hint">TXT · Markdown · DOCX · EPUB，自动识别 UTF-8 / GBK</span>
+        </label>
 
-      {#if preview}
-        <div class="file-card">
-          <div class="file-main">
-            <span class="file-name">{preview.filename}</span>
-            <span class="file-meta">
-              {preview.format} · {preview.encoding} · {fmtNum(preview.wordCount)} 字 · {preview.chapters.length} 章
-            </span>
-          </div>
-          <span class="file-ok"><Icon name="check" size={15} /> 已解析</span>
+        <div class="pick-row">
+          <label class="pick-file">
+            <input
+              class="file-input"
+              type="file"
+              multiple
+              accept=".txt,.md,.markdown,.docx,.epub"
+              onchange={onFiles}
+            />
+            <Icon name="upload" size={14} />
+            也可以只选多个文件
+          </label>
+          <span class="pick-tip">设定集与正文可以放在不同文件里</span>
         </div>
+
+        <div class="field">
+          <label for="import-hint">补充一句（可选）</label>
+          <input
+            id="import-hint"
+            class="input"
+            bind:value={hint}
+            placeholder="比如：这是硬科幻 + BL，设定集在 /设定，编辑区里还有半章没并进正文"
+            maxlength="160"
+            autocomplete="off"
+          />
+        </div>
+
+        {#if planError}
+          <p class="error-line">{planError}</p>
+        {/if}
+      {:else}
+        <div class="plan-head">
+          <div>
+            <span class="eyebrow">PLAN</span>
+            <h2 class="plan-title">Agent 的导入规划</h2>
+          </div>
+          <Badge label={plan.usedAgent ? 'Agent 规划' : '本地规则'} tone={plan.usedAgent ? 'import' : 'scratch'} />
+        </div>
+
+        {#if plan.notes}
+          <p class="plan-notes">{plan.notes}</p>
+        {/if}
+
+        <div class="file-summary">
+          <span><b>{fileCounts.manuscript}</b> 正文</span>
+          <span><b>{fileCounts.settings}</b> 设定集</span>
+          <span><b>{fileCounts.draft}</b> 编辑区</span>
+          {#if fileCounts.ignore > 0}<span><b>{fileCounts.ignore}</b> 忽略</span>{/if}
+          <span class="file-total">{fmtWords(plan.totalWords)}</span>
+        </div>
+
+        <div class="meta-grid">
+          <div class="field">
+            <label for="plan-title">书名</label>
+            <input id="plan-title" class="input" bind:value={meta.title} maxlength="40" autocomplete="off" />
+          </div>
+          <div class="field">
+            <label for="plan-genre">主类型</label>
+            <input id="plan-genre" class="input" bind:value={meta.genre} maxlength="16" autocomplete="off" />
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="plan-premise">一句话前提</label>
+          <textarea id="plan-premise" class="textarea" bind:value={meta.premise} rows="2" maxlength="200"></textarea>
+        </div>
+
+        <div class="field">
+          <label for="plan-tags">标签</label>
+          <input
+            id="plan-tags"
+            class="input"
+            bind:value={tagsText}
+            placeholder="硬科幻 + BL + 群像"
+            maxlength="100"
+            autocomplete="off"
+          />
+          {#if tagPreview.length > 0}
+            <span class="tag-preview">
+              {#each tagPreview as tag (tag)}<span class="tag-chip">{tag}</span>{/each}
+            </span>
+          {/if}
+        </div>
+
+        <div class="field">
+          <label for="plan-tone">基调</label>
+          <input id="plan-tone" class="input" bind:value={meta.tone} maxlength="24" autocomplete="off" />
+        </div>
+
+        <div class="file-block">
+          <div class="block-head">
+            <h3 class="section-title">文件归类</h3>
+            <span class="hint">{plan.files.length} 个文件 · 可改</span>
+          </div>
+          <ul class="file-list">
+            {#each plan.files as file (file.path)}
+              <li class="file-row" class:file-off={file.role === 'ignore'}>
+                <div class="file-main">
+                  <span class="file-name">{file.relativePath || file.name}</span>
+                  <span class="file-meta">
+                    {file.format} · {fmtNum(file.wordCount)} 字 · {file.reason}
+                  </span>
+                </div>
+                <select
+                  class="role-select"
+                  class:role-settings={file.role === 'settings'}
+                  class:role-manuscript={file.role === 'manuscript'}
+                  class:role-draft={file.role === 'draft'}
+                  class:role-ignore={file.role === 'ignore'}
+                  value={file.role}
+                  aria-label={`${file.name}的归类`}
+                  onchange={(event) =>
+                    changeRole(file, (event.currentTarget as HTMLSelectElement).value as ImportFileRole)}
+                >
+                  {#each roles as role (role.value)}
+                    <option value={role.value}>{role.label}</option>
+                  {/each}
+                </select>
+              </li>
+            {/each}
+          </ul>
+        </div>
+
+        {#if settingsText}
+          <div class="settings-block">
+            <button class="settings-toggle" type="button" onclick={() => (settingsOpen = !settingsOpen)}>
+              <span>设定集合并 · {fmtNum(settingsText.length)} 字</span>
+              <span class="toggle-mark">{settingsOpen ? '收起' : '展开'}</span>
+            </button>
+            {#if settingsOpen}
+              <textarea class="textarea settings-area" bind:value={settingsText} rows="10"></textarea>
+              <p class="hint">这些内容会被锁为 canon，用来对齐正文；可直接修改。</p>
+            {/if}
+          </div>
+        {/if}
+
+        {#if plan.warnings.length > 0}
+          <ul class="notice-list" aria-label="导入提醒">
+            {#each plan.warnings as warning}
+              <li class="notice">{warning}</li>
+            {/each}
+          </ul>
+        {/if}
+
+        <div class="plan-actions">
+          <button
+            class="btn btn-sm"
+            type="button"
+            onclick={() => {
+              plan = null;
+              selectedFiles = [];
+            }}
+          >
+            重新选文件
+          </button>
+          <button
+            class="btn btn-sm"
+            type="button"
+            disabled={refreshing}
+            onclick={refreshPreview}
+          >
+            {refreshing ? '重排中' : '重新识别'}
+          </button>
+        </div>
+
+        <button
+          class="btn btn-primary btn-block"
+          type="button"
+          disabled={!plan.chapters.length || refreshing}
+          onclick={() => (step = 2)}
+        >
+          下一步：切章预览
+          <Icon name="arrow" size={15} />
+        </button>
+        {#if plan.chapters.length > 0}
+          <button
+            class="btn btn-ghost btn-block"
+            type="button"
+            disabled={refreshing}
+            onclick={startImport}
+          >
+            跳过预览，直接按这份规划导入
+          </button>
+        {/if}
+        {#if plan.chapters.length === 0}
+          <p class="hint center">还没有识别到正文或草稿：检查文件归类，至少留一个「正文」或「编辑区草稿」。</p>
+        {/if}
       {/if}
 
-      <div class="field settings-field">
-        <label for="import-settings">先放一段设定（可选）</label>
+      <details class="edit-draft">
+        <summary>补充设定（可选）：人物卡、世界观笔记、势力表……</summary>
         <textarea
-          id="import-settings"
           class="textarea"
-          bind:value={settingsText}
+          bind:value={extraSettings}
           rows="4"
-          placeholder="角色卡、世界观笔记、势力表……可以是 Markdown。系统会以它为准去对齐正文。"
+          placeholder="没有设定文件时，可以直接把设定贴在这里；会和文件里的设定合并，锁为 canon。"
         ></textarea>
-        <span class="hint">{settingsText.length} 字 · 设定条目会被锁定为 canon</span>
-      </div>
+      </details>
 
-      <button class="btn btn-primary btn-block" type="button" disabled={!preview} onclick={() => (step = 2)}>
-        下一步：切章预览
-        <Icon name="arrow" size={15} />
-      </button>
+      <details class="edit-draft">
+        <summary>编辑区里还有没并进正文的片段？</summary>
+        <textarea
+          class="textarea"
+          bind:value={editingText}
+          rows="4"
+          placeholder="把还没并进正文的段落贴在这里；导入后会接在正文末尾，标记为草稿。"
+        ></textarea>
+        <button
+          class="btn btn-sm"
+          type="button"
+          disabled={!editingText.trim() || editingBusy || planning}
+          onclick={addEditingDraft}
+        >
+          {editingBusy ? '并入中' : '并入导入规划'}
+        </button>
+      </details>
     </section>
   {:else if step === 2}
-    {#if preview}
+    {#if plan}
       <section class="panel">
         <div class="split-head">
           <div>
             <span class="eyebrow">PARSE</span>
             <h2 class="split-title">切章预览</h2>
           </div>
-          <span class="split-count">{preview.chapters.length} 章</span>
+          <span class="split-count">{plan.chapters.length} 章</span>
         </div>
 
-        {#if preview.warnings?.length}
-          <ul class="notice-list" aria-label="切分告警">
-            {#each preview.warnings as warning}
-              <li class="notice">{warning}</li>
-            {/each}
-          </ul>
+        {#if draftCount > 0}
+          <p class="draft-note">
+            {draftCount} 章来自编辑区草稿，会接在正文末尾并标记为「草稿」，不会冒充定稿。
+          </p>
         {/if}
 
         <div class="field">
           <label for="split-pattern">切章正则</label>
           <div class="pattern-row">
             <input id="split-pattern" class="input mono" bind:value={pattern} spellcheck="false" />
-            <button class="btn btn-sm" type="button" onclick={resplit} disabled={previewLoading}>
-              重新切分
+            <button class="btn btn-sm" type="button" onclick={refreshPreview} disabled={refreshing}>
+              {refreshing ? '重切中' : '重新切分'}
             </button>
           </div>
         </div>
 
         <ul class="chapter-list">
-          {#each preview.chapters as chapter (chapter.idx)}
+          {#each plan.chapters as chapter (chapter.idx)}
             {@const off = excluded.has(chapter.idx)}
             <li class="chapter" class:off>
               <span class="chapter-idx">{String(chapter.idx).padStart(2, '0')}</span>
               <div class="chapter-main">
                 <span class="chapter-title">{chapter.title}</span>
+                {#if chapter.draft}<span class="draft-badge">草稿</span>{/if}
+                <span class="chapter-source">{chapter.sourceFile}</span>
                 <span class="chapter-words">{fmtNum(chapter.wordCount)} 字</span>
               </div>
               <label class="switch chapter-toggle">
@@ -303,6 +685,9 @@
               <span class="summary-value">{fmtCny(estimatedCost)}</span>
             </div>
           </div>
+          {#if includedDrafts > 0}
+            <p class="hint summary-hint">其中 {includedDrafts} 章为编辑区草稿，导入后标记为草稿。</p>
+          {/if}
           <p class="hint summary-hint">按 10 万字约 ¥0.4–1.2 估算；抽取可中断续跑。</p>
           <button class="btn btn-primary btn-block" type="button" onclick={startImport}>
             开始抽取
@@ -328,30 +713,56 @@
       {/if}
 
       {#if !report}
-        <div class="progress-block">
-          <div class="progress"><div class="progress-fill" style={`width:${progress?.progress ?? 0}%`}></div></div>
-          <div class="progress-meta">
-            <span>{progress?.message ?? '排队中'}</span>
-            <span class="mono">{progress?.progress ?? 0}%</span>
-          </div>
-        </div>
-
-        <ol class="stage-list">
-          {#each stages as stage, index}
-            <li
-              class="stage"
-              class:stage-done={index < activeStage || (!running && report !== null)}
-              class:stage-active={index === activeStage && running}
+        {#if jobError}
+          <div class="done-block">
+            <p class="done-title">导入中断</p>
+            <p class="error-line">{jobError}</p>
+            <button
+              class="btn btn-primary btn-block"
+              type="button"
+              onclick={() => {
+                jobError = '';
+                step = 2;
+              }}
             >
-              <span class="stage-dot" aria-hidden="true"></span>
-              <span class="stage-label">{stage.label}</span>
-              {#if index < activeStage}<span class="stage-tick">已完成</span>{/if}
-            </li>
-          {/each}
-        </ol>
+              返回切章预览重试
+            </button>
+          </div>
+        {:else if running || !completed}
+          <div class="progress-block">
+            <div class="progress"><div class="progress-fill" style={`width:${progress?.progress ?? 0}%`}></div></div>
+            <div class="progress-meta">
+              <span>{progress?.message ?? '排队中'}</span>
+              <span class="mono">{progress?.progress ?? 0}%</span>
+            </div>
+          </div>
 
-        {#if running}<div class="weaving" aria-hidden="true"></div>{/if}
-        <p class="hint center">抽取按章记录游标，中断后可继续，不会重复计费。</p>
+          <ol class="stage-list">
+            {#each stages as stage, index}
+              <li
+                class="stage"
+                class:stage-done={index < activeStage || completed}
+                class:stage-active={index === activeStage && running}
+              >
+                <span class="stage-dot" aria-hidden="true"></span>
+                <span class="stage-label">{stage.label}</span>
+                {#if index < activeStage}<span class="stage-tick">已完成</span>{/if}
+              </li>
+            {/each}
+          </ol>
+
+          {#if running}<div class="weaving" aria-hidden="true"></div>{/if}
+          <p class="hint center">抽取按章记录游标，中断后可继续，不会重复计费。</p>
+        {:else}
+          <div class="done-block">
+            <p class="done-title">导入已完成</p>
+            <p class="hint">报告暂时没取到，但章节与基线已经落库，可以直接进入世界查看。</p>
+            <button class="btn btn-primary btn-block" type="button" onclick={finish}>
+              进入世界
+              <Icon name="arrow" size={15} />
+            </button>
+          </div>
+        {/if}
       {:else}
         <ImportReportView {report} onfinish={finish} />
       {/if}
@@ -366,12 +777,14 @@
 
   /* 切分告警：赭色细边，不用红色——这是"提醒你我怎么处理的"，不是错误 */
   .notice-list {
-    margin: 0 0 14px;
+    margin: 0;
     padding: 10px 12px;
     list-style: none;
     border-left: 2px solid var(--ochre);
     background: rgba(138, 106, 47, 0.06);
     border-radius: 0 var(--radius) var(--radius) 0;
+    max-height: 150px;
+    overflow-y: auto;
   }
 
   .notice {
@@ -511,19 +924,160 @@
     color: var(--ink-3);
   }
 
-  .file-card {
+  .pick-row {
+    position: relative;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 10px 12px;
+    flex-wrap: wrap;
+  }
+
+  .pick-file {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 9px;
     border: 1px solid var(--hairline);
-    border-left: 2px solid var(--moss);
     border-radius: 2px;
+    font-family: var(--sans);
+    font-size: 10.5px;
+    color: var(--ink-2);
+    cursor: pointer;
+    overflow: hidden;
+  }
+
+  .pick-tip {
+    font-family: var(--sans);
+    font-size: 10px;
+    color: var(--ink-3);
+  }
+
+  .error-line {
+    font-size: 12.5px;
+    line-height: 1.7;
+    color: var(--cinnabar);
+  }
+
+  .plan-head {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .plan-title {
+    margin-top: 3px;
+    font-size: 20px;
+    letter-spacing: 0.06em;
+  }
+
+  .plan-notes {
+    padding: 9px 11px;
+    border-left: 2px solid var(--indigo);
+    background: rgba(47, 72, 88, 0.05);
+    font-size: 12px;
+    line-height: 1.8;
+    color: var(--ink-2);
+  }
+
+  .file-summary {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 9px 11px;
+    border-top: 1px solid var(--hairline);
+    border-bottom: 1px solid var(--hairline);
+    font-family: var(--sans);
+    font-size: 11px;
+    color: var(--ink-2);
+  }
+
+  .file-summary b {
+    font-family: var(--serif);
+    font-size: 15px;
+    font-weight: 400;
+    color: var(--ink);
+  }
+
+  .file-total {
+    margin-left: auto;
+    color: var(--ink-3);
+  }
+
+  .meta-grid {
+    display: grid;
+    grid-template-columns: 1.6fr 1fr;
+    gap: 12px;
+  }
+
+  .meta-grid .field {
+    margin-bottom: 0;
+  }
+
+  .tag-preview {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: 7px;
+  }
+
+  .tag-chip {
+    padding: 2px 8px;
+    border: 1px solid var(--hairline-strong);
+    border-radius: 2px;
+    font-family: var(--sans);
+    font-size: 10.5px;
+    letter-spacing: 0.04em;
+    color: var(--ink-2);
     background: var(--paper-card);
   }
 
+  .file-block {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .block-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .block-head .hint {
+    font-size: 10px;
+  }
+
+  .file-list {
+    display: flex;
+    flex-direction: column;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    border-top: 1px solid var(--hairline);
+    max-height: 260px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .file-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 2px;
+    border-bottom: 1px solid var(--hairline);
+  }
+
+  .file-row.file-off {
+    opacity: 0.5;
+  }
+
   .file-main {
+    flex: 1;
     min-width: 0;
     display: flex;
     flex-direction: column;
@@ -531,30 +1085,110 @@
   }
 
   .file-name {
-    font-size: 13.5px;
+    font-size: 13px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
+  .file-off .file-name {
+    text-decoration: line-through;
+  }
+
   .file-meta {
     font-family: var(--sans);
+    font-size: 9.5px;
+    line-height: 1.5;
+    color: var(--ink-3);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .role-select {
+    flex: none;
+    width: 92px;
+    padding: 5px 6px;
+    border: 1px solid var(--hairline-strong);
+    border-radius: 2px;
+    background: var(--paper-card);
+    font-family: var(--sans);
+    font-size: 10.5px;
+    color: var(--ink-2);
+  }
+
+  .role-settings {
+    border-color: rgba(138, 106, 47, 0.5);
+    color: var(--ochre);
+  }
+
+  .role-manuscript {
+    border-color: rgba(74, 96, 72, 0.5);
+    color: var(--moss);
+  }
+
+  .role-draft {
+    border-color: rgba(47, 72, 88, 0.5);
+    color: var(--indigo);
+  }
+
+  .settings-block {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .settings-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 0;
+    border: 0;
+    border-top: 1px solid var(--hairline);
+    border-bottom: 1px solid var(--hairline);
+    background: transparent;
+    font-family: var(--sans);
+    font-size: 11.5px;
+    letter-spacing: 0.03em;
+    color: var(--ink-2);
+    cursor: pointer;
+  }
+
+  .toggle-mark {
     font-size: 10px;
     color: var(--ink-3);
   }
 
-  .file-ok {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    font-family: var(--sans);
-    font-size: 10.5px;
-    color: var(--moss);
-    white-space: nowrap;
+  .settings-area {
+    font-family: var(--mono);
+    font-size: 11px;
+    line-height: 1.7;
   }
 
-  .settings-field {
-    margin-bottom: 0;
+  .plan-actions {
+    display: flex;
+    gap: 8px;
+  }
+
+  .edit-draft {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    border: 1px dashed var(--hairline);
+    border-radius: var(--radius);
+  }
+
+  .edit-draft summary {
+    font-family: var(--sans);
+    font-size: 11.5px;
+    letter-spacing: 0.03em;
+    color: var(--ink-2);
+    cursor: pointer;
+  }
+
+  .edit-draft .btn {
+    align-self: flex-start;
   }
 
   .split-head {
@@ -576,6 +1210,15 @@
     font-size: 11px;
     color: var(--ink-3);
     font-variant-numeric: tabular-nums;
+  }
+
+  .draft-note {
+    padding: 8px 11px;
+    border-left: 2px solid var(--indigo);
+    background: rgba(47, 72, 88, 0.05);
+    font-size: 12px;
+    line-height: 1.7;
+    color: var(--ink-2);
   }
 
   .pattern-row {
@@ -645,6 +1288,26 @@
 
   .chapter.off .chapter-title {
     text-decoration: line-through;
+  }
+
+  .draft-badge {
+    flex: none;
+    padding: 1px 5px;
+    border: 1px solid rgba(47, 72, 88, 0.4);
+    border-radius: 2px;
+    font-family: var(--sans);
+    font-size: 9px;
+    color: var(--indigo);
+  }
+
+  .chapter-source {
+    font-family: var(--sans);
+    font-size: 9px;
+    color: var(--ink-3);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 32%;
   }
 
   .chapter-words {
@@ -783,6 +1446,18 @@
   .stage-tick {
     margin-left: auto;
     font-size: 9.5px;
+    letter-spacing: 0.08em;
+  }
+
+  .done-block {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 18px 0;
+  }
+
+  .done-title {
+    font-size: 20px;
     letter-spacing: 0.08em;
   }
 

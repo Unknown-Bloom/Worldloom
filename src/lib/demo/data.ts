@@ -1439,6 +1439,7 @@ export function createDemoState(): DemoState {
       premise:
         '一座靠出售记忆维持运转的城市，记忆贩子林昭意外买到了自己七岁那年的死讯。',
       genre: '悬疑 · 奇幻',
+      tags: ['悬疑', '奇幻', '记忆', '群像'],
       tone: '冷峻克制',
       entryMode: 'import',
       createdAt: ago(60 * 24 * 26),
@@ -1452,6 +1453,7 @@ export function createDemoState(): DemoState {
       title: '灰烬与渡鸦',
       premise: '灰港三十年没有钟声，一个信使受托送一口不该被敲响的钟。',
       genre: '黑暗奇幻',
+      tags: ['黑暗奇幻', '悬疑', '宗教'],
       tone: '低饱和 · 潮湿',
       entryMode: 'scratch',
       createdAt: ago(60 * 24 * 4),

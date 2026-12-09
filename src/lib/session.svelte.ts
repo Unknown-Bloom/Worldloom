@@ -21,3 +21,14 @@ export function rememberWorld(id: string): void {
     /* 隐私模式下忽略 */
   }
 }
+
+/** 世界被删除后忘掉它，底部导航不会再跳回一座不存在的世界。 */
+export function forgetWorld(id: string): void {
+  if (session.lastWorldId !== id) return;
+  session.lastWorldId = null;
+  try {
+    localStorage.removeItem(KEY);
+  } catch {
+    /* 隐私模式下忽略 */
+  }
+}

@@ -3,8 +3,36 @@
 use crate::ctx::AgentCtx;
 use crate::prompts;
 use crate::schema;
-use crate::types::{ImportOutput, ReconcileOutput};
+use crate::types::{ImportOutput, ImportPlanOutput, ReconcileOutput};
 use crate::AgentError;
+
+/// 导入前的规划：判断每个文件是设定集 / 正文 / 编辑区草稿，并总结书名、前提、类型与标签。
+///
+/// `brief` 是宿主整理的「文件清单 + 开头摘要」，`hint` 是用户补充说明。
+pub async fn plan_import(
+    ctx: &AgentCtx<'_>,
+    brief: &str,
+    hint: &str,
+) -> Result<ImportPlanOutput, AgentError> {
+    let mut user = String::from("【待导入文件清单】\n");
+    user.push_str(brief);
+    if !hint.trim().is_empty() {
+        user.push_str("\n\n【用户补充说明】\n");
+        user.push_str(hint.trim());
+    }
+    user.push_str(
+        "\n\n请为每个文件给出 role（settings / manuscript / draft / ignore），\
+         并总结这本书的 title / premise / genre / tags / tone。\
+         path 必须原样回抄文件清单里的路径。",
+    );
+    ctx.json(
+        "import_plan",
+        &prompts::system("import_plan"),
+        &user,
+        schema::import_plan(),
+    )
+    .await
+}
 
 /// 抽取一批章节（3–5 章）。`settings` 为可选的设定文档原文。
 pub async fn extract_batch(

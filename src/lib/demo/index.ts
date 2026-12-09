@@ -5,6 +5,7 @@ import type {
   Entity,
   Fact,
   Hook,
+  ImportPlan,
   ImportPreview,
   Job,
   JobProgressPayload,
@@ -56,6 +57,8 @@ function emit(event: string, payload: unknown): void {
 
 const jobs = new Map<string, Job>();
 const timers = new Map<string, ReturnType<typeof setTimeout>[]>();
+/** 演示模式的导入规划：按 sessionId 暂存，供预览 / 启动复用。 */
+const plans = new Map<string, ImportPlan>();
 
 function track(jobId: string, handle: ReturnType<typeof setTimeout>): void {
   const list = timers.get(jobId) ?? [];
@@ -399,6 +402,7 @@ const AGENT_CATALOG: AgentMeta[] = [
   ['advocate', 'Advocate', '辩护', 'medium', '你是辩护律师……'],
   ['judge', 'Judge', '定案', 'off', '纯 Rust 定案，不接模型。'],
   ['archivist', 'Archivist', '归档', 'off', '你是档案管理员……'],
+  ['import_plan', 'Librarian', '导入规划', 'low', '你是图书管理员……'],
   ['import_extract', 'ImportExtract', '旧稿抽取', 'off', '你是旧稿逆向工程师……'],
   ['reconcile', 'Reconcile', '设定对齐', 'medium', '你是设定对齐员……']
 ].map(([key, name, role, thinking, prompt]) => ({
@@ -486,8 +490,9 @@ export async function demoInvoke(cmd: string, raw: Record<string, unknown>): Pro
     case 'world_create': {
       const title = String(args.title ?? '未命名世界').trim() || '未命名世界';
       const premise = String(args.premise ?? '');
-      const genre = String(args.genre ?? '未分类');
-      const tone = String(args.tone ?? '未定');
+      const genre = String(args.genre ?? '未分类') || '未分类';
+      const tags = Array.isArray(args.tags) ? (args.tags as string[]) : [];
+      const tone = String(args.tone ?? '未定') || '未定';
       const entryMode = args.entryMode === 'import' ? 'import' : 'scratch';
       const id = uid('w');
       const nowIso = new Date().toISOString();
@@ -496,6 +501,7 @@ export async function demoInvoke(cmd: string, raw: Record<string, unknown>): Pro
         title,
         premise,
         genre,
+        tags,
         tone,
         entryMode,
         createdAt: nowIso,
@@ -537,6 +543,24 @@ export async function demoInvoke(cmd: string, raw: Record<string, unknown>): Pro
 
     case 'world_get':
       return clone(requireWorld(String(args.id)));
+
+    case 'world_delete': {
+      const id = String(args.id);
+      requireWorld(id);
+      s.worlds = s.worlds.filter((world) => world.id !== id);
+      delete s.details[id];
+      delete s.entities[id];
+      delete s.facts[id];
+      delete s.hooks[id];
+      delete s.relations[id];
+      delete s.chapters[id];
+      delete s.issues[id];
+      delete s.pm[id];
+      delete s.logs[id];
+      delete s.beats[id];
+      delete s.style[id];
+      return true;
+    }
 
     case 'world_stats':
       return clone(requireWorld(String(args.id)).stats);
@@ -848,6 +872,120 @@ export async function demoInvoke(cmd: string, raw: Record<string, unknown>): Pro
       const job = jobs.get(String(args.jobId));
       if (!job) throw new Error('任务不存在');
       return clone(job);
+    }
+
+    case 'import_plan': {
+      const inputFiles = Array.isArray(args.files)
+        ? (args.files as { name: string; relativePath?: string }[])
+        : [];
+      if (inputFiles.length === 0) throw new Error('没有选择任何文件');
+      const hint = String(args.hint ?? '');
+      const sessionId = uid('import');
+      const files = inputFiles.map((file, index) => {
+        const path = file.relativePath || file.name;
+        const lower = path.toLowerCase();
+        const role = /设定|人物|大纲|世界观|setting|character|outline|lore/.test(lower)
+          ? ('settings' as const)
+          : /草稿|编辑区|未入正文|draft|scratch|editing/.test(lower)
+            ? ('draft' as const)
+            : ('manuscript' as const);
+        return {
+          path,
+          name: file.name,
+          relativePath: path,
+          format: 'txt',
+          encoding: 'UTF-8',
+          wordCount: 12_000 + index * 3_400,
+          role,
+          reason: '演示模式：按文件名判断'
+        };
+      });
+      const manuscript = files.find((file) => file.role === 'manuscript');
+      const draftFile = files.find((file) => file.role === 'draft');
+      const source = manuscript ?? draftFile ?? files[0];
+      const base = db().importPreview;
+      const chapters = clone(base.chapters).map((chapter, index) => ({
+        idx: index + 1,
+        title: chapter.title,
+        wordCount: chapter.wordCount,
+        draft: !manuscript && Boolean(draftFile),
+        sourceFile: source.path
+      }));
+      const tags = /BL|耽美/.test(hint) ? ['硬科幻', 'BL', '群像'] : ['硬科幻', '群像'];
+      const plan: ImportPlan = {
+        sessionId,
+        title: '记忆之城',
+        premise: '一座靠出售记忆维持运转的城市，记忆贩子买到了自己七岁那年的死讯。',
+        genre: '科幻',
+        tags,
+        tone: '冷峻克制',
+        notes: '演示模式：设定集单独对齐，编辑区草稿接在正文末尾。',
+        files,
+        chapters,
+        settingsText: '记忆可买卖，但必须登记；无名者不得进入档案馆。',
+        totalWords: chapters.reduce((sum, chapter) => sum + chapter.wordCount, 0),
+        warnings: [],
+        usedAgent: true
+      };
+      plans.set(sessionId, plan);
+      return clone(plan);
+    }
+
+    case 'import_resplit': {
+      const plan = plans.get(String(args.sessionId));
+      if (!plan) throw new Error('导入会话已失效，请重新选择文件');
+      const overrides = Array.isArray(args.roles)
+        ? (args.roles as { path: string; role: 'settings' | 'manuscript' | 'draft' | 'ignore' }[])
+        : [];
+      for (const override of overrides) {
+        const file = plan.files.find((item) => item.path === override.path);
+        if (file) {
+          file.role = override.role;
+          file.reason = '演示模式：手动指定';
+        }
+      }
+      const settingsFiles = plan.files.filter((file) => file.role === 'settings');
+      plan.settingsText = settingsFiles
+        .map((file) => `## ${file.path}\n（演示模式：这里的设定会锁为 canon）`)
+        .join('\n\n');
+      const hasManuscript = plan.files.some((file) => file.role === 'manuscript');
+      plan.chapters = plan.chapters.map((chapter) => ({
+        ...chapter,
+        draft: !hasManuscript && plan.files.some((file) => file.role === 'draft')
+      }));
+      plans.set(plan.sessionId, plan);
+      return clone(plan);
+    }
+
+    case 'import_run_plan': {
+      const worldId = String(args.worldId);
+      const detail = requireWorld(worldId);
+      const plan = plans.get(String(args.sessionId));
+      if (plan) {
+        const meta = (args.meta ?? {}) as {
+          title?: string;
+          premise?: string;
+          genre?: string;
+          tags?: string[];
+          tone?: string;
+        };
+        detail.title = meta.title?.trim() || detail.title;
+        detail.premise = meta.premise?.trim() || detail.premise;
+        detail.genre = meta.genre?.trim() || detail.genre;
+        detail.tone = meta.tone?.trim() || detail.tone;
+        detail.tags = Array.isArray(meta.tags) && meta.tags.length > 0 ? meta.tags : plan.tags;
+        const world = db().worlds.find((item) => item.id === worldId);
+        if (world) {
+          world.title = detail.title;
+          world.premise = detail.premise;
+          world.genre = detail.genre;
+          world.tone = detail.tone;
+          world.tags = detail.tags;
+        }
+      }
+      plans.delete(String(args.sessionId));
+      const job = startImport(worldId);
+      return { jobId: job.id };
     }
 
     case 'import_preview':

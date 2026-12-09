@@ -10,13 +10,20 @@ mod settings;
 mod sink;
 mod views;
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
 use jobs::JobManager;
 use tauri::Manager;
 use wl_store::Db;
 
+use commands::import::ImportSession;
+
 pub struct AppState {
     pub db: Db,
     pub jobs: JobManager,
+    /// 文件夹导入的暂存会话：解析后的文本只传一次，预览 / 改归类 / 启动任务都读它。
+    pub import_sessions: Mutex<HashMap<String, Arc<ImportSession>>>,
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -33,6 +40,7 @@ pub fn run() {
             app.manage(AppState {
                 db,
                 jobs: JobManager::new(),
+                import_sessions: Mutex::new(HashMap::new()),
             });
             Ok(())
         })
@@ -40,6 +48,7 @@ pub fn run() {
             commands::world::world_list,
             commands::world::world_create,
             commands::world::world_get,
+            commands::world::world_delete,
             commands::content::entities_list,
             commands::content::facts_list,
             commands::content::hooks_list,
@@ -63,6 +72,9 @@ pub fn run() {
             commands::settings_cmd::provider_probe,
             commands::import::import_preview,
             commands::import::import_run,
+            commands::import::import_plan,
+            commands::import::import_resplit,
+            commands::import::import_run_plan,
             commands::run::generate_start,
             commands::run::world_expand,
             commands::run::audit_run,

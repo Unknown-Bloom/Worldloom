@@ -22,6 +22,7 @@ fn sample_world(id: &str) -> World {
         title: "记忆之城".into(),
         premise: "靠记忆交易的城市".into(),
         genre: "奇幻".into(),
+        tags: vec!["奇幻".into(), "悬疑".into()],
         tone: "克制".into(),
         entry_mode: EntryMode::Scratch,
         canon_rules: vec!["禁止书写自己的名字".into(), "记忆可交易".into()],

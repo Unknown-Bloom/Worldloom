@@ -34,6 +34,7 @@ pub fn world_create(
     genre: String,
     tone: String,
     entry_mode: String,
+    tags: Option<Vec<String>>,
 ) -> Result<Value, AppError> {
     if title.trim().is_empty() {
         return Err(AppError::bad_request("世界需要一个名字"));
@@ -44,6 +45,7 @@ pub fn world_create(
         title: title.trim().to_string(),
         premise: premise.trim().to_string(),
         genre,
+        tags: tags.unwrap_or_default(),
         tone,
         entry_mode: if entry_mode == "import" {
             EntryMode::Import
@@ -61,6 +63,7 @@ pub fn world_create(
         "title": world.title,
         "premise": world.premise,
         "genre": world.genre,
+        "tags": world.tags,
         "tone": world.tone,
         "entryMode": if world.entry_mode == EntryMode::Import { "import" } else { "scratch" },
         "createdAt": world.created_at,
@@ -69,6 +72,28 @@ pub fn world_create(
         "entityCount": stats.entities,
         "openIssueCount": 0
     }))
+}
+
+/// 删除世界及其全部子表数据。前端用长按触发，所以这里只做存在性校验，
+/// 二次确认由界面上的面板负责。
+#[tauri::command]
+pub fn world_delete(state: State<'_, AppState>, id: String) -> Result<bool, AppError> {
+    if state.db.get_world(&id)?.is_none() {
+        return Err(AppError::not_found("世界"));
+    }
+    // 任务还在往这张表里写，此时删世界会留下半套数据；先让用户停任务。
+    if state
+        .jobs
+        .list()
+        .iter()
+        .any(|job| job.world_id == id && job.running)
+    {
+        return Err(AppError::bad_request(
+            "这座世界还有任务在跑，等它停下来再删",
+        ));
+    }
+    state.db.delete_world(&id)?;
+    Ok(true)
 }
 
 #[tauri::command]
@@ -89,6 +114,7 @@ pub fn world_get(state: State<'_, AppState>, id: String) -> Result<Value, AppErr
         "title": w.title,
         "premise": w.premise,
         "genre": w.genre,
+        "tags": w.tags,
         "tone": w.tone,
         "entryMode": if w.entry_mode == EntryMode::Import { "import" } else { "scratch" },
         "createdAt": w.created_at,

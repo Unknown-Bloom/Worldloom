@@ -32,6 +32,7 @@ fn empty_world(id: &str) -> World {
         title: "测试世界".into(),
         premise: "一句设定".into(),
         genre: "奇幻".into(),
+        tags: vec!["奇幻".into()],
         tone: "冷峻".into(),
         entry_mode: wl_core::EntryMode::Scratch,
         canon_rules: vec![],

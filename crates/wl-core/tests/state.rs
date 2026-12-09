@@ -568,6 +568,7 @@ fn serde_roundtrip_public_types() {
         title: "书名".into(),
         premise: "前提".into(),
         genre: "玄幻".into(),
+        tags: vec!["玄幻".into()],
         tone: "冷峻".into(),
         entry_mode: EntryMode::Import,
         canon_rules: vec!["灵气守恒".into()],

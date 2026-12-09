@@ -18,6 +18,7 @@ pub struct WorldView {
     pub title: String,
     pub premise: String,
     pub genre: String,
+    pub tags: Vec<String>,
     pub tone: String,
     pub entry_mode: String,
     pub created_at: String,
@@ -39,6 +40,7 @@ impl WorldView {
             title: w.title.clone(),
             premise: w.premise.clone(),
             genre: w.genre.clone(),
+            tags: w.tags.clone(),
             tone: w.tone.clone(),
             entry_mode: match w.entry_mode {
                 wl_core::EntryMode::Scratch => "scratch".into(),
@@ -245,7 +247,8 @@ pub fn graph_json(entities: &[Entity], relations: &[Relation]) -> Value {
 }
 
 fn chapter_status_str(c: &Chapter) -> &'static str {
-    if c.origin == Origin::Imported {
+    // 导入的草稿仍要显示「草稿」：它来自编辑区，尚未并入正文。
+    if c.origin == Origin::Imported && c.status != ChapterStatus::Draft {
         return "imported";
     }
     match c.status {

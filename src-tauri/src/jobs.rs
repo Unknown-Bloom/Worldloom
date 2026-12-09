@@ -16,6 +16,9 @@ pub struct JobInfo {
     pub kind: String,
     pub world_id: String,
     pub running: bool,
+    /// 导入任务的最终报告（前端 `job_status` 直接读它）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Default)]
@@ -28,6 +31,7 @@ struct JobEntry {
     world_id: String,
     cancel: Arc<AtomicBool>,
     running: bool,
+    report: Option<serde_json::Value>,
 }
 
 impl JobManager {
@@ -47,6 +51,7 @@ impl JobManager {
                 world_id: world_id.to_string(),
                 cancel: cancel.clone(),
                 running: true,
+                report: None,
             },
         );
         (id, cancel)
@@ -70,6 +75,14 @@ impl JobManager {
         }
     }
 
+    /// 挂上任务的最终报告；前端在进度到 100% 后凭 job id 取回。
+    pub fn set_report(&self, id: &str, report: serde_json::Value) {
+        let mut map = self.inner.lock().expect("job manager poisoned");
+        if let Some(entry) = map.get_mut(id) {
+            entry.report = Some(report);
+        }
+    }
+
     pub fn list(&self) -> Vec<JobInfo> {
         let map = self.inner.lock().expect("job manager poisoned");
         map.iter()
@@ -78,6 +91,7 @@ impl JobManager {
                 kind: e.kind.clone(),
                 world_id: e.world_id.clone(),
                 running: e.running,
+                report: e.report.clone(),
             })
             .collect()
     }

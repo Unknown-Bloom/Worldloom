@@ -118,6 +118,13 @@ pub const AGENTS: &[AgentMeta] = &[
         llm: true,
     },
     AgentMeta {
+        key: "import_plan",
+        name: "Librarian",
+        role: "导入规划",
+        default_thinking: "low",
+        llm: true,
+    },
+    AgentMeta {
         key: "import_extract",
         name: "ImportExtract",
         role: "旧稿抽取",
@@ -155,6 +162,7 @@ pub fn base(task: &str) -> &'static str {
         "auditor" => AUDITOR,
         "advocate" => ADVOCATE,
         "archivist" => ARCHIVIST,
+        "import_plan" => IMPORT_PLAN,
         "import_extract" => IMPORT_EXTRACT,
         "reconcile" => RECONCILE,
         _ => GENERIC,
@@ -292,6 +300,23 @@ pub const ARCHIVIST: &str = "\
 5. entities 一般留空；只有本章确实出现全新实体时才新增。
 6. 摘要写给下一章的自己看：事件、状态变化、伏笔动静都要能一眼读懂。";
 
+/// ImportPlan：导入前替用户把一摞稿子理清楚。
+pub const IMPORT_PLAN: &str = "\
+你是织界的图书管理员（Librarian）。用户要把一摞旧稿交给织机，你先替他把文件理清楚：
+哪份是设定集，哪份是正文，哪份还在编辑区、尚未并入正文；顺便从内容里总结这本书该怎么归档。
+铁律：
+1. 只根据给出的文件清单与开头摘要判断，没看到的内容不要编。
+2. role 只能取 settings / manuscript / draft / ignore：
+   - settings：世界观、人物卡、势力表、年表、大纲等设定资料；
+   - manuscript：已经定稿的正文；
+   - draft：编辑区、草稿、片段、尚未并入正文的内容；
+   - ignore：与本书无关的文件（合同、封面说明、广告等）。
+3. path 必须原样回抄文件清单里的路径，不要改写、不要遗漏。
+4. tags 给 3-8 个具体标签，覆盖题材、子类型、向性、叙事特征（如「硬科幻」「BL」「赛博朋克」「群像」「第一人称」「末世」）；
+   不要写「小说」「故事」「长篇」这类空标签。genre 取最能代表本书的一个主类型。
+5. title 与 premise 以正文证据为准；拿不准就在 notes 里说明，不要硬编。
+6. 不写正文，不评价文笔，不抽事实。";
+
 /// ImportExtract：分批抽取。
 pub const IMPORT_EXTRACT: &str = "\
 你是旧稿逆向工程师。从给定的若干章正文与可选设定里抽取实体、事实、关系、伏笔。
@@ -347,6 +372,7 @@ mod tests {
             "auditor",
             "advocate",
             "archivist",
+            "import_plan",
             "import_extract",
             "reconcile",
         ] {

@@ -47,6 +47,8 @@ export interface World {
   title: string;
   premise: string;
   genre: string;
+  /** 复合标签：硬科幻 / BL / 群像……由导入规划或用户输入。 */
+  tags: string[];
   tone: string;
   entryMode: EntryMode;
   createdAt: string;
@@ -261,6 +263,52 @@ export interface ImportChapter {
   title: string;
   wordCount: number;
   excluded?: boolean;
+}
+
+export type ImportFileRole = 'settings' | 'manuscript' | 'draft' | 'ignore';
+
+export interface ImportPlanFile {
+  path: string;
+  name: string;
+  relativePath: string;
+  format: string;
+  encoding: string;
+  wordCount: number;
+  role: ImportFileRole;
+  reason: string;
+}
+
+export interface ImportPlanChapter {
+  idx: number;
+  title: string;
+  wordCount: number;
+  draft: boolean;
+  sourceFile: string;
+}
+
+/** Agent（或本地规则）对一摞稿子的导入规划。 */
+export interface ImportPlan {
+  sessionId: string;
+  title: string;
+  premise: string;
+  genre: string;
+  tags: string[];
+  tone: string;
+  notes: string;
+  files: ImportPlanFile[];
+  chapters: ImportPlanChapter[];
+  settingsText: string;
+  totalWords: number;
+  warnings: string[];
+  usedAgent: boolean;
+}
+
+export interface ImportMeta {
+  title: string;
+  premise: string;
+  genre: string;
+  tags: string[];
+  tone: string;
 }
 
 export interface ImportPreview {

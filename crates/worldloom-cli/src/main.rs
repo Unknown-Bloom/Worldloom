@@ -165,6 +165,7 @@ async fn demo(out: PathBuf, chapters: u32) -> Result<()> {
         title: "拾忆城".into(),
         premise: "一座靠记忆交易的城市，主角是被抹去名字的抄写员。".into(),
         genre: "幻想".into(),
+        tags: vec!["奇幻".into(), "记忆".into()],
         tone: "克制".into(),
         entry_mode: EntryMode::Import,
         canon_rules: vec![
@@ -208,6 +209,7 @@ async fn demo(out: PathBuf, chapters: u32) -> Result<()> {
             idx: c.idx,
             title: c.title.clone(),
             body: c.body.clone(),
+            draft: false,
         })
         .collect();
     let deps = EngineDeps {
@@ -325,6 +327,7 @@ async fn import_file(
         title: title.to_string(),
         premise: String::new(),
         genre: String::new(),
+        tags: Vec::new(),
         tone: String::new(),
         entry_mode: EntryMode::Import,
         canon_rules: Vec::new(),
@@ -356,6 +359,7 @@ async fn import_file(
             idx: c.idx,
             title: c.title.clone(),
             body: c.body.clone(),
+            draft: false,
         })
         .collect();
     let report = wl_engine::run_import(

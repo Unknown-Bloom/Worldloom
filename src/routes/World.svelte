@@ -50,6 +50,9 @@
   let relationCenter = $state('');
   let hookThreshold = $state(8);
   let edgeCount = $derived(relations.length);
+  const displayTags = $derived(
+    world ? world.tags.filter((tag) => tag !== world?.genre).slice(0, 4) : []
+  );
 
   const graph = $derived<Graph>({
     nodes: entities.map((entity) => ({ id: entity.id, name: entity.name, kind: entity.kind })),
@@ -149,9 +152,12 @@
     <header class="world-head">
       <div class="head-meta">
         <Badge label={world.entryMode === 'import' ? '导入续写' : '从零孵化'} tone={world.entryMode} />
-        <span>{world.genre}</span>
+        <span>{world.genre || '未分类'}</span>
+        {#each displayTags as tag (tag)}
+          <span class="head-tag">{tag}</span>
+        {/each}
         <span class="dot" aria-hidden="true"></span>
-        <span>{world.tone}</span>
+        <span>{world.tone || '未定'}</span>
       </div>
       <h1 class="world-title">{world.title}</h1>
       <p class="world-premise">{world.premise}</p>
@@ -295,6 +301,14 @@
     height: 2px;
     border-radius: 50%;
     background: var(--ink-3);
+  }
+
+  .head-tag {
+    padding: 1px 6px;
+    border: 1px solid var(--hairline);
+    border-radius: 2px;
+    background: rgba(27, 26, 23, 0.025);
+    color: var(--ink-2);
   }
 
   .world-title {

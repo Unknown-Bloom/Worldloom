@@ -16,7 +16,11 @@ pub struct World {
     pub id: Id,
     pub title: String,
     pub premise: String,
+    /// 主类型。保持单值，方便模型与旧数据理解；多标签放 [`Self::tags`]。
     pub genre: String,
+    /// 题材标签（如「硬科幻」「BL」「群像」）。导入时由 Librarian 从稿子里总结。
+    #[serde(default)]
+    pub tags: Vec<String>,
     pub tone: String,
     pub entry_mode: EntryMode,
     pub canon_rules: Vec<String>,
