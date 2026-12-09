@@ -31,6 +31,14 @@
     <p class="report-cost">本次抽取花费 {fmtCny(report.costCny)}</p>
   </header>
 
+  {#if report.warnings?.length}
+    <ul class="notice-list" aria-label="导入告警">
+      {#each report.warnings as warning}
+        <li>{warning}</li>
+      {/each}
+    </ul>
+  {/if}
+
   <div class="report-stats">
     <div class="stat"><div class="stat-value">{totalEntities}</div><div class="stat-label">新增实体</div></div>
     <div class="stat"><div class="stat-value">{fmtNum(report.factsAdded)}</div><div class="stat-label">抽取事实</div></div>
@@ -164,6 +172,22 @@
     font-family: var(--sans);
     font-size: 10.5px;
     color: var(--ink-3);
+  }
+
+  .notice-list {
+    list-style: none;
+    margin: 0;
+    padding: 9px 11px;
+    border-left: 2px solid var(--ochre);
+    background: rgba(138, 106, 47, 0.06);
+    border-radius: 0 var(--radius) var(--radius) 0;
+    font-size: 12px;
+    line-height: 1.7;
+    color: var(--ink-2);
+  }
+
+  .notice-list li + li {
+    margin-top: 3px;
   }
 
   .report-stats {

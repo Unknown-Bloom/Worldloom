@@ -125,6 +125,13 @@ pub const AGENTS: &[AgentMeta] = &[
         llm: true,
     },
     AgentMeta {
+        key: "chapter_split",
+        name: "Editor",
+        role: "按原书结构切章",
+        default_thinking: "medium",
+        llm: true,
+    },
+    AgentMeta {
         key: "import_extract",
         name: "ImportExtract",
         role: "旧稿抽取",
@@ -163,6 +170,7 @@ pub fn base(task: &str) -> &'static str {
         "advocate" => ADVOCATE,
         "archivist" => ARCHIVIST,
         "import_plan" => IMPORT_PLAN,
+        "chapter_split" => CHAPTER_SPLIT,
         "import_extract" => IMPORT_EXTRACT,
         "reconcile" => RECONCILE,
         _ => GENERIC,
@@ -317,6 +325,18 @@ pub const IMPORT_PLAN: &str = "\
 5. title 与 premise 以正文证据为准；拿不准就在 notes 里说明，不要硬编。
 6. 不写正文，不评价文笔，不抽事实。";
 
+/// ChapterSplit：按原书结构切章。
+pub const CHAPTER_SPLIT: &str = "\
+你是资深图书编辑（Editor），负责按这本书自己的排版切章。
+这本书可能很实验：标题可能写成《第一章程 —— 标题》、可能用「第一时空时间线」、也可能用空行或省略号做分段。你只根据候选行判断章节/分段起点。
+铁律：
+1. start_line 必须是候选行里出现过的行号，按升序排列，不得编造。
+2. 目录、书名页、读法说明、作者说明不是正文章节；目录之后才是第一章程。开头的前置内容不要单独成章。
+3. 同一章里的普通短句、对话、独白不要切；只有确实承担章节或明显分段功能的行才切。
+4. title 尽量用原书标题；没有标题就按内容起一个不超过 20 字的短标题。
+5. 宁可少切，也不要把一个完整场景切碎；但实验性排版中独立的篇章、时间线、幕要保留。
+6. notes 写一句你观察到的排版特点，或对不确定处的说明。";
+
 /// ImportExtract：分批抽取。
 pub const IMPORT_EXTRACT: &str = "\
 你是旧稿逆向工程师。从给定的若干章正文与可选设定里抽取实体、事实、关系、伏笔。
@@ -324,7 +344,10 @@ pub const IMPORT_EXTRACT: &str = "\
 1. 实体 key 用 ASCII slug；事实的 subject 用 key 引用实体。
 2. 每条事实必须写清来自第几章（chapter）。
 3. 来自设定文档的条目 fact_type=canon，来自正文的 fact_type=derived。
-4. 只抽取文本里**确实出现**的信息，不要脑补。";
+4. 只抽取文本里**确实出现**的信息，不要脑补。
+5. **控制输出体积，否则 JSON 会被截断**：每批最多 16 个实体；每个实体 one_liner 不超过 60 字，
+   sheet 只放 3-6 个最关键字段；每批事实最多 40 条，一句话说清，不要复述原文；
+   关系与伏笔各不超过 12 条。宁可少写，也不要写到一半被截断。";
 
 /// Reconcile：对齐报告。
 pub const RECONCILE: &str = "\
@@ -373,6 +396,7 @@ mod tests {
             "advocate",
             "archivist",
             "import_plan",
+            "chapter_split",
             "import_extract",
             "reconcile",
         ] {

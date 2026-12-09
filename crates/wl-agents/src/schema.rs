@@ -38,6 +38,7 @@ pub fn for_task(task: &str) -> Value {
         "advocate" => advocate(),
         "archivist" => archivist(),
         "import_plan" => import_plan(),
+        "chapter_split" => chapter_split(),
         "import_extract" => import_extract(),
         "reconcile" => reconcile(),
         _ => json!({"type": "object"}),
@@ -517,6 +518,28 @@ pub fn import_plan() -> Value {
     })
 }
 
+/// ChapterSplit / Editor。
+pub fn chapter_split() -> Value {
+    json!({
+        "type": "object",
+        "required": ["chapters", "notes"],
+        "properties": {
+            "chapters": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["title", "start_line"],
+                    "properties": {
+                        "title": {"type": "string"},
+                        "start_line": {"type": "integer", "minimum": 1}
+                    }
+                }
+            },
+            "notes": {"type": "string"}
+        }
+    })
+}
+
 /// ImportExtract。
 pub fn import_extract() -> Value {
     json!({
@@ -627,6 +650,7 @@ mod tests {
             "advocate",
             "archivist",
             "import_plan",
+            "chapter_split",
             "import_extract",
             "reconcile",
         ] {

@@ -403,6 +403,7 @@ const AGENT_CATALOG: AgentMeta[] = [
   ['judge', 'Judge', '定案', 'off', '纯 Rust 定案，不接模型。'],
   ['archivist', 'Archivist', '归档', 'off', '你是档案管理员……'],
   ['import_plan', 'Librarian', '导入规划', 'low', '你是图书管理员……'],
+  ['chapter_split', 'Editor', '按原书结构切章', 'medium', '你是资深图书编辑……'],
   ['import_extract', 'ImportExtract', '旧稿抽取', 'off', '你是旧稿逆向工程师……'],
   ['reconcile', 'Reconcile', '设定对齐', 'medium', '你是设定对齐员……']
 ].map(([key, name, role, thinking, prompt]) => ({
@@ -925,7 +926,8 @@ export async function demoInvoke(cmd: string, raw: Record<string, unknown>): Pro
         settingsText: '记忆可买卖，但必须登记；无名者不得进入档案馆。',
         totalWords: chapters.reduce((sum, chapter) => sum + chapter.wordCount, 0),
         warnings: [],
-        usedAgent: true
+        usedAgent: true,
+        agentSplit: true
       };
       plans.set(sessionId, plan);
       return clone(plan);

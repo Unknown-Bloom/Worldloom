@@ -49,6 +49,13 @@ const BRIEF_MAX_FILES: usize = 40;
 // 会话缓存
 // ---------------------------------------------------------------------------
 
+/// Agent 给出的一个章节起点。行号从 1 开始。
+#[derive(Debug, Clone)]
+pub struct ChapterRegion {
+    pub title: String,
+    pub start_line: u32,
+}
+
 #[derive(Debug, Clone)]
 pub struct CachedFile {
     /// 唯一键：优先相对路径，没有文件夹信息时是文件名。
@@ -61,6 +68,8 @@ pub struct CachedFile {
     pub word_count: usize,
     pub role: ImportFileRole,
     pub reason: String,
+    /// Agent 切章结果；为空时回退到正则切章。
+    pub regions: Option<Vec<ChapterRegion>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -79,6 +88,8 @@ pub struct ImportSession {
     pub meta: SessionMeta,
     pub hint: String,
     pub used_agent: bool,
+    /// 是否至少有一个文件成功用 Agent 切了章。
+    pub agent_split: bool,
     pub warnings: Vec<String>,
     pub created_at: std::time::Instant,
 }
@@ -152,6 +163,7 @@ pub struct ImportPlanView {
     pub total_words: usize,
     pub warnings: Vec<String>,
     pub used_agent: bool,
+    pub agent_split: bool,
 }
 
 struct BuiltChapter {
@@ -329,6 +341,7 @@ pub async fn import_plan(
 
     let mut meta = heuristic_meta(&cached, &hint);
     let mut used_agent = false;
+    let mut agent_split = false;
 
     if use_agent.unwrap_or(true) {
         let settings = Settings::load(&state.db)?;
@@ -347,6 +360,13 @@ pub async fn import_plan(
                         }
                         Err(e) => warnings.push(format!("Agent 规划失败，已按本地规则整理：{e}")),
                     }
+                    if cached.iter().any(|f| {
+                        matches!(f.role, ImportFileRole::Manuscript | ImportFileRole::Draft)
+                    }) {
+                        ctx.max_tokens = 2048;
+                        agent_split =
+                            plan_chapters_with_agent(&ctx, &mut cached, &mut warnings).await;
+                    }
                 }
                 Err(e) => warnings.push(format!("Agent 规划不可用（{e}），已按本地规则整理")),
             }
@@ -358,6 +378,7 @@ pub async fn import_plan(
         meta,
         hint,
         used_agent,
+        agent_split,
         warnings,
         created_at: std::time::Instant::now(),
     });
@@ -546,6 +567,7 @@ fn decode_files(
             word_count,
             role,
             reason,
+            regions: None,
         });
     }
     Ok(out)
@@ -1058,6 +1080,127 @@ fn find_file_index(files: &[CachedFile], path: &str) -> Option<usize> {
 // 预览与落库
 // ---------------------------------------------------------------------------
 
+/// 一次导入最多让 Agent 切几个文件，其余回退正则，避免十来个文件时等待过久。
+const MAX_SPLIT_FILES: usize = 8;
+const MAX_SPLIT_CANDIDATES: usize = 800;
+const MAX_SPLIT_CANDIDATE_CHARS: usize = 30_000;
+
+async fn plan_chapters_with_agent(
+    ctx: &AgentCtx<'_>,
+    files: &mut [CachedFile],
+    warnings: &mut Vec<String>,
+) -> bool {
+    let mut any = false;
+    let mut calls = 0usize;
+    for f in files.iter_mut() {
+        if !matches!(f.role, ImportFileRole::Manuscript | ImportFileRole::Draft) {
+            continue;
+        }
+        if calls >= MAX_SPLIT_FILES {
+            warnings.push(format!(
+                "{}：超过 {} 个文件，后面的改用正则切章",
+                f.key, MAX_SPLIT_FILES
+            ));
+            break;
+        }
+        let total_lines = f.text.lines().count();
+        if total_lines < 2 {
+            continue;
+        }
+        let (candidates, valid) = candidate_lines(&f.text);
+        if valid.len() < 2 {
+            continue;
+        }
+        calls += 1;
+        match wl_agents::split_chapters(ctx, &f.key, total_lines, &candidates).await {
+            Ok(out) => {
+                let regions = normalize_regions(out, &valid, &f.name);
+                if regions.is_empty() {
+                    warnings.push(format!("{}：Agent 没给出可用章节起点，改用正则", f.key));
+                } else {
+                    f.regions = Some(regions);
+                    any = true;
+                }
+            }
+            Err(e) => warnings.push(format!("{}：Agent 切章失败，改用正则（{e}）", f.key)),
+        }
+    }
+    any
+}
+
+/// 候选行 = 非空且不太长的行。章节标题/分段标记几乎都在这里，
+/// 又不用把整本正文都塞给模型。
+fn candidate_lines(text: &str) -> (String, Vec<u32>) {
+    let mut out = String::new();
+    let mut valid = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let t = line.trim();
+        if t.is_empty() || t.chars().count() > 80 {
+            continue;
+        }
+        if valid.len() >= MAX_SPLIT_CANDIDATES || out.chars().count() >= MAX_SPLIT_CANDIDATE_CHARS {
+            break;
+        }
+        out.push_str(&format!("{}|{}\n", i + 1, t));
+        valid.push((i + 1) as u32);
+    }
+    (out, valid)
+}
+
+fn normalize_regions(
+    out: wl_agents::ChapterSplitOutput,
+    valid_lines: &[u32],
+    file_name: &str,
+) -> Vec<ChapterRegion> {
+    let mut picked: Vec<ChapterRegion> = Vec::new();
+    for item in out.chapters {
+        if !valid_lines.contains(&item.start_line) {
+            continue;
+        }
+        if picked.iter().any(|r| r.start_line == item.start_line) {
+            continue;
+        }
+        let title = item.title.trim().to_string();
+        picked.push(ChapterRegion {
+            title,
+            start_line: item.start_line,
+        });
+        if picked.len() >= 500 {
+            break;
+        }
+    }
+    picked.sort_by_key(|r| r.start_line);
+    let single = picked.len() == 1;
+    for (i, r) in picked.iter_mut().enumerate() {
+        if r.title.is_empty() {
+            r.title = if single && !file_name.is_empty() {
+                clean_file_stem(file_name)
+            } else {
+                String::new()
+            };
+            if r.title.is_empty() {
+                r.title = format!("第{}章", i + 1);
+            }
+        }
+    }
+    picked
+}
+
+fn same_heading(title: &str, line: &str) -> bool {
+    fn norm(s: &str) -> String {
+        s.trim()
+            .trim_matches(|c: char| {
+                matches!(
+                    c,
+                    '《' | '》' | '「' | '」' | '『' | '』' | '"' | '\'' | '【' | '】'
+                )
+            })
+            .trim()
+            .to_string()
+    }
+    norm(title) == norm(line)
+}
+
 fn role_map(roles: Option<Vec<RoleOverride>>) -> HashMap<String, ImportFileRole> {
     roles
         .unwrap_or_default()
@@ -1103,6 +1246,7 @@ fn build_preview(
 
     let mut chapters: Vec<BuiltChapter> = Vec::new();
     let mut idx = 0i32;
+    let use_agent_regions = pattern.is_none_or(|p| p.trim().is_empty());
     for draft in [false, true] {
         for f in sorted.iter().filter(|f| {
             let role = effective_role(f, overrides);
@@ -1112,6 +1256,56 @@ fn build_preview(
                 role == ImportFileRole::Manuscript
             }
         }) {
+            if use_agent_regions {
+                if let Some(regions) = f.regions.as_ref() {
+                    let lines: Vec<&str> = f.text.lines().collect();
+                    if regions.first().is_some_and(|r| r.start_line > 1) {
+                        warnings.push(format!(
+                            "{}：Agent 判定开头 {} 行为书名/目录等前置内容，已跳过",
+                            f.key,
+                            regions[0].start_line - 1
+                        ));
+                    }
+                    for (ri, region) in regions.iter().enumerate() {
+                        let start = (region.start_line as usize)
+                            .saturating_sub(1)
+                            .min(lines.len());
+                        let end = regions
+                            .get(ri + 1)
+                            .map(|r| (r.start_line as usize).saturating_sub(1))
+                            .unwrap_or(lines.len())
+                            .min(lines.len());
+                        if end <= start {
+                            continue;
+                        }
+                        let body_start = if same_heading(&region.title, lines[start]) {
+                            start + 1
+                        } else {
+                            start
+                        };
+                        let body = lines[body_start.min(end)..end].join("\n");
+                        if body.trim().is_empty() {
+                            continue;
+                        }
+                        idx += 1;
+                        let title = if region.title.trim().is_empty() {
+                            format!("第{idx}章")
+                        } else {
+                            region.title.trim().to_string()
+                        };
+                        chapters.push(BuiltChapter {
+                            idx,
+                            title,
+                            word_count: count_words_zh(&body),
+                            body,
+                            draft,
+                            source_file: f.key.clone(),
+                        });
+                    }
+                    continue;
+                }
+                warnings.push(format!("{}：没有 Agent 切章结果，改用正则", f.key));
+            }
             let preview = split(
                 &f.text,
                 &SplitOptions {
@@ -1237,6 +1431,7 @@ fn plan_view(
         total_words: built.total_words,
         warnings: built.warnings,
         used_agent: session.used_agent,
+        agent_split: session.agent_split,
     }
 }
 
@@ -1461,6 +1656,7 @@ fn frontend_report(
         "factsAdded": report.facts,
         "hooksFound": report.hooks,
         "costCny": report.cost_cny,
+        "warnings": report.warnings,
     })
 }
 
@@ -1542,6 +1738,7 @@ mod tests {
             word_count: count_words_zh(text),
             role,
             reason: String::new(),
+            regions: None,
         }
     }
 
@@ -1573,6 +1770,7 @@ mod tests {
             meta: SessionMeta::default(),
             hint: String::new(),
             used_agent: false,
+            agent_split: false,
             warnings: Vec::new(),
             created_at: std::time::Instant::now(),
         };
@@ -1585,6 +1783,40 @@ mod tests {
         let kept = build_preview(&session, &HashMap::new(), None, &[2]);
         assert_eq!(kept.chapters.len(), 2);
         assert_eq!(kept.chapters[1].idx, 2);
+    }
+
+    #[test]
+    fn agent_regions_skip_front_matter_and_keep_titles() {
+        let mut f = cached(
+            "书/正文/至末影.txt",
+            "《至末影，伸手符文之声》\n目录：\n第一章程 ~ 第八章程\n\n《第一章程 —— 告诉我，你的理想》\n正文一。\n\n《第二章程 —— 门》\n正文二。\n",
+            ImportFileRole::Manuscript,
+        );
+        f.regions = Some(vec![
+            ChapterRegion {
+                title: "第一章程 —— 告诉我，你的理想".into(),
+                start_line: 5,
+            },
+            ChapterRegion {
+                title: "第二章程 —— 门".into(),
+                start_line: 8,
+            },
+        ]);
+        let session = ImportSession {
+            files: vec![f],
+            meta: SessionMeta::default(),
+            hint: String::new(),
+            used_agent: true,
+            agent_split: true,
+            warnings: Vec::new(),
+            created_at: std::time::Instant::now(),
+        };
+        let built = build_preview(&session, &HashMap::new(), None, &[]);
+        assert_eq!(built.chapters.len(), 2);
+        assert_eq!(built.chapters[0].title, "第一章程 —— 告诉我，你的理想");
+        assert!(built.chapters[0].body.contains("正文一"));
+        assert!(!built.chapters[0].body.contains("目录"));
+        assert!(built.warnings.iter().any(|w| w.contains("前置内容")));
     }
 
     #[test]

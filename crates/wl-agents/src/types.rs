@@ -665,6 +665,26 @@ pub struct ImportPlanOutput {
     pub notes: String,
 }
 
+// ------------------------- 切章（Editor） -------------------------
+
+/// 一个章节/分段的起点（行号从 1 开始）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SplitChapterStart {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub start_line: u32,
+}
+
+/// 模型给出的切章结果。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ChapterSplitOutput {
+    #[serde(default)]
+    pub chapters: Vec<SplitChapterStart>,
+    #[serde(default)]
+    pub notes: String,
+}
+
 /// 对齐报告：冲突。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ConflictDraft {

@@ -68,6 +68,7 @@
   let editingBusy = $state(false);
   let dragging = $state(false);
   let pattern = $state('^第[零一二三四五六七八九十百千0-9]+[章回节卷]');
+  let splitMode = $state<'agent' | 'regex'>('agent');
   let settingsText = $state('');
   let extraSettings = $state('');
   let settingsOpen = $state(false);
@@ -173,6 +174,7 @@
     const merged = [...(existing?.tags ?? []), ...result.tags];
     tagsText = [...new Set(merged)].join(' + ');
     settingsText = result.settingsText;
+    splitMode = result.agentSplit ? 'agent' : 'regex';
     excluded = new Set();
     step = 1;
   }
@@ -183,7 +185,7 @@
     try {
       const result = await invoke<ImportPlan>('import_resplit', {
         sessionId: plan.sessionId,
-        pattern,
+        pattern: splitMode === 'agent' ? '' : pattern,
         roles: plan.files.map((file) => ({ path: file.path, role: file.role }))
       });
       // 保留用户在元信息上的修改，只刷新文件归类的后果。
@@ -328,7 +330,7 @@
       const result = await invoke<{ jobId: string }>('import_run_plan', {
         worldId,
         sessionId: plan.sessionId,
-        pattern,
+        pattern: splitMode === 'agent' ? '' : pattern,
         settingsText: [settingsText, extraSettings]
           .map((text) => text.trim())
           .filter(Boolean)
@@ -474,7 +476,10 @@
             <span class="eyebrow">PLAN</span>
             <h2 class="plan-title">Agent 的导入规划</h2>
           </div>
-          <Badge label={plan.usedAgent ? 'Agent 规划' : '本地规则'} tone={plan.usedAgent ? 'import' : 'scratch'} />
+          <div class="plan-badges">
+            <Badge label={plan.usedAgent ? 'Agent 规划' : '本地规则'} tone={plan.usedAgent ? 'import' : 'scratch'} />
+            <Badge label={plan.agentSplit ? 'Agent 切章' : '正则切章'} tone={plan.agentSplit ? 'canon' : 'scratch'} />
+          </div>
         </div>
 
         {#if plan.notes}
@@ -672,15 +677,50 @@
           </p>
         {/if}
 
-        <div class="field">
-          <label for="split-pattern">切章正则</label>
-          <div class="pattern-row">
-            <input id="split-pattern" class="input mono" bind:value={pattern} spellcheck="false" />
-            <button class="btn btn-sm" type="button" onclick={refreshPreview} disabled={refreshing}>
-              {refreshing ? '重切中' : '重新切分'}
+        <div class="split-mode">
+          <div class="mode-tabs" role="group" aria-label="切章方式">
+            <button
+              type="button"
+              class="mode-tab"
+              class:chosen={splitMode === 'agent'}
+              disabled={!plan.agentSplit}
+              onclick={() => {
+                splitMode = 'agent';
+                void refreshPreview();
+              }}
+            >
+              Agent 切章
+            </button>
+            <button
+              type="button"
+              class="mode-tab"
+              class:chosen={splitMode === 'regex'}
+              onclick={() => {
+                splitMode = 'regex';
+                void refreshPreview();
+              }}
+            >
+              正则切章
             </button>
           </div>
+          <p class="hint">
+            {splitMode === 'agent'
+              ? '按原书结构切章：书名、目录等前置内容会跳过；实验性排版优先用这个。'
+              : '用正则重新切分，适合章节标题非常规整的书。'}
+          </p>
         </div>
+
+        {#if splitMode === 'regex'}
+          <div class="field">
+            <label for="split-pattern">切章正则</label>
+            <div class="pattern-row">
+              <input id="split-pattern" class="input mono" bind:value={pattern} spellcheck="false" />
+              <button class="btn btn-sm" type="button" onclick={refreshPreview} disabled={refreshing}>
+                {refreshing ? '重切中' : '重新切分'}
+              </button>
+            </div>
+          </div>
+        {/if}
 
         <ul class="chapter-list">
           {#each plan.chapters as chapter (chapter.idx)}
@@ -1013,6 +1053,13 @@
     gap: 10px;
   }
 
+  .plan-badges {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 5px;
+  }
+
   .plan-title {
     margin-top: 3px;
     font-size: 20px;
@@ -1265,6 +1312,46 @@
     font-size: 12px;
     line-height: 1.7;
     color: var(--ink-2);
+  }
+
+  .split-mode {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .mode-tabs {
+    display: flex;
+    border: 1px solid var(--hairline-strong);
+    border-radius: 2px;
+    overflow: hidden;
+    width: fit-content;
+  }
+
+  .mode-tab {
+    appearance: none;
+    padding: 6px 12px;
+    border: 0;
+    background: transparent;
+    font-family: var(--sans);
+    font-size: 11px;
+    letter-spacing: 0.04em;
+    color: var(--ink-2);
+    cursor: pointer;
+  }
+
+  .mode-tab + .mode-tab {
+    border-left: 1px solid var(--hairline);
+  }
+
+  .mode-tab.chosen {
+    background: var(--cinnabar-soft);
+    color: var(--cinnabar);
+  }
+
+  .mode-tab:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
   }
 
   .pattern-row {

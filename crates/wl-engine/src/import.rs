@@ -52,6 +52,8 @@ pub struct ImportReport {
     pub duplicates: Vec<DuplicateView>,
     pub cost_cny: f64,
     pub degraded: usize,
+    /// 非致命告警：某批/某章输出被截断后重试、最终跳过等，必须让用户看见。
+    pub warnings: Vec<String>,
 }
 
 pub async fn run_import(
@@ -66,17 +68,25 @@ pub async fn run_import(
         return Ok(ImportReport::default());
     }
 
-    let ctx = AgentCtx::new(deps.provider, deps.model);
+    let mut ctx = AgentCtx::new(deps.provider, deps.model);
+    // 旧稿里的角色卡很啰嗦，4096 的输出预算经常在半截 JSON 处被截断。
+    ctx.max_tokens = 8192;
     let mut cost = 0.0f64;
     let mut degraded = 0usize;
+    let mut warnings: Vec<String> = Vec::new();
 
     let pairs: Vec<(i32, String)> = opts
         .chapters
         .iter()
         .map(|c| (c.idx, format!("【第{}章 {}】\n{}", c.idx, c.title, c.body)))
         .collect();
-    let batches = wl_agents::batch_chapters(&pairs, 4, 1);
+    let batches = wl_agents::batch_chapters(&pairs, 3, 1);
     let total = batches.len().max(1);
+    let settings = if opts.settings_text.is_empty() {
+        None
+    } else {
+        Some(opts.settings_text.as_str())
+    };
 
     let mut merged = ImportOutput::default();
     for (i, batch) in batches.iter().enumerate() {
@@ -89,16 +99,34 @@ pub async fn run_import(
             message: format!("抽取第 {} 批（{} 章）", i + 1, batch.len()),
             cost_cny: cost,
         });
-        let out = wl_agents::extract_batch(
-            &ctx,
-            batch,
-            if opts.settings_text.is_empty() {
-                None
-            } else {
-                Some(opts.settings_text.as_str())
-            },
-        )
-        .await?;
+        let out = match wl_agents::extract_batch(&ctx, batch, settings).await {
+            Ok(out) => out,
+            Err(err) if is_output_error(&err) && batch.len() > 1 => {
+                // 输出被截断时整批重试通常还是超长；拆成单章，每章都有完整的输出预算。
+                warnings.push(format!("第 {} 批输出不完整，已改为逐章抽取", i + 1));
+                let mut retried = ImportOutput::default();
+                let mut failed = 0usize;
+                for (idx, text) in batch {
+                    match wl_agents::extract_batch(&ctx, &[(*idx, text.clone())], settings).await {
+                        Ok(out) => merge_into(&mut retried, out),
+                        Err(e) => {
+                            failed += 1;
+                            warnings.push(format!("第 {idx} 章抽取失败，已跳过：{e}"));
+                        }
+                    }
+                }
+                if failed == batch.len() {
+                    degraded += 1;
+                }
+                retried
+            }
+            Err(err) if is_output_error(&err) => {
+                warnings.push(format!("第 {} 批抽取失败，已跳过：{err}", i + 1));
+                degraded += 1;
+                ImportOutput::default()
+            }
+            Err(err) => return Err(err.into()),
+        };
         merge_into(&mut merged, out);
         for t in ctx.take_traces() {
             let usage = wl_llm::Usage {
@@ -230,6 +258,7 @@ pub async fn run_import(
             .collect(),
         cost_cny: cost,
         degraded,
+        warnings,
     };
 
     deps.sink.emit(EngineEvent::Progress {
@@ -239,6 +268,14 @@ pub async fn run_import(
         cost_cny: cost,
     });
     Ok(report)
+}
+
+/// 只对「模型输出不完整/不合 schema」做降级重试；鉴权、网络错误直接上抛。
+fn is_output_error(err: &wl_agents::AgentError) -> bool {
+    matches!(
+        err,
+        wl_agents::AgentError::Schema(_) | wl_agents::AgentError::InvalidOutput(_)
+    )
 }
 
 fn merge_into(into: &mut ImportOutput, from: ImportOutput) {

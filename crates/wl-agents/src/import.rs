@@ -3,8 +3,32 @@
 use crate::ctx::AgentCtx;
 use crate::prompts;
 use crate::schema;
-use crate::types::{ImportOutput, ImportPlanOutput, ReconcileOutput};
+use crate::types::{ChapterSplitOutput, ImportOutput, ImportPlanOutput, ReconcileOutput};
 use crate::AgentError;
+
+/// 让 Agent 按原书结构切章。
+///
+/// 只给它「候选行号 + 行内容」，章节起点必须从候选行里选，避免模型编造行号。
+pub async fn split_chapters(
+    ctx: &AgentCtx<'_>,
+    file_name: &str,
+    total_lines: usize,
+    candidates: &str,
+) -> Result<ChapterSplitOutput, AgentError> {
+    let user = format!(
+        "【文件】{file_name}\n【总行数】{total_lines}\n\n\
+         【候选行（行号|内容）】\n{candidates}\n\n\
+         请按这本书自己的排版切章，返回章节/分段的起始行。\
+         start_line 必须是上面出现过的行号；目录、书名页、读法说明不要算作章节。"
+    );
+    ctx.json(
+        "chapter_split",
+        &prompts::system("chapter_split"),
+        &user,
+        schema::chapter_split(),
+    )
+    .await
+}
 
 /// 导入前的规划：判断每个文件是设定集 / 正文 / 编辑区草稿，并总结书名、前提、类型与标签。
 ///

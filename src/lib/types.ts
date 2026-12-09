@@ -301,6 +301,8 @@ export interface ImportPlan {
   totalWords: number;
   warnings: string[];
   usedAgent: boolean;
+  /** 是否至少有一个文件由 Agent 切章；false 时切章走正则兜底。 */
+  agentSplit: boolean;
 }
 
 export interface ImportMeta {
@@ -348,6 +350,7 @@ export interface ImportReport {
   factsAdded: number;
   hooksFound: number;
   costCny: number;
+  warnings?: string[];
 }
 
 export interface Job {
