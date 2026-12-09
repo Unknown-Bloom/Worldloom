@@ -1523,6 +1523,14 @@ export function createDemoState(): DemoState {
         bias: 'strict',
         hookOverdueThreshold: 8
       },
+      import: {
+        maxOutputTokens: 8192,
+        batchChapters: 3,
+        maxSettingsChars: 60000,
+        maxFiles: 200,
+        maxFileMb: 32,
+        maxSplitFiles: 8
+      },
       agents: {
         producer: { thinking: 'medium', systemPrompt: '' },
         architect: { thinking: 'medium', systemPrompt: '' },

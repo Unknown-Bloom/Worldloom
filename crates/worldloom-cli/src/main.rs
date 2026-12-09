@@ -228,6 +228,8 @@ async fn demo(out: PathBuf, chapters: u32) -> Result<()> {
             chapters: chapters_in,
             settings_text: SETTINGS_DOC.into(),
             budget_cny: 0.0,
+            max_output_tokens: 8192,
+            batch_chapters: 3,
         },
     )
     .await
@@ -369,6 +371,8 @@ async fn import_file(
             chapters,
             settings_text,
             budget_cny: 0.0,
+            max_output_tokens: 8192,
+            batch_chapters: 3,
         },
     )
     .await?;

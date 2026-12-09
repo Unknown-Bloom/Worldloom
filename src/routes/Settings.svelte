@@ -525,6 +525,98 @@
 
     <section class="block">
       <div class="block-head">
+        <h2 class="section-title">导入</h2>
+        <span class="hint">旧稿抽取 · 切章</span>
+      </div>
+
+      <div class="field-row">
+        <div class="field">
+          <label for="max-output-tokens">输出 token 上限</label>
+          <input
+            id="max-output-tokens"
+            class="input mono"
+            type="number"
+            min="512"
+            max="131072"
+            step="512"
+            bind:value={settings.import.maxOutputTokens}
+          />
+        </div>
+        <div class="field">
+          <label for="batch-chapters">每批章数</label>
+          <input
+            id="batch-chapters"
+            class="input mono"
+            type="number"
+            min="1"
+            max="10"
+            step="1"
+            bind:value={settings.import.batchChapters}
+          />
+        </div>
+      </div>
+
+      <div class="field-row">
+        <div class="field">
+          <label for="max-settings-chars">设定集字数上限</label>
+          <input
+            id="max-settings-chars"
+            class="input mono"
+            type="number"
+            min="5000"
+            max="2000000"
+            step="5000"
+            bind:value={settings.import.maxSettingsChars}
+          />
+        </div>
+        <div class="field">
+          <label for="max-file-mb">单文件上限（MB）</label>
+          <input
+            id="max-file-mb"
+            class="input mono"
+            type="number"
+            min="1"
+            max="512"
+            step="1"
+            bind:value={settings.import.maxFileMb}
+          />
+        </div>
+      </div>
+
+      <div class="field-row">
+        <div class="field">
+          <label for="max-files">一次文件数上限</label>
+          <input
+            id="max-files"
+            class="input mono"
+            type="number"
+            min="10"
+            max="5000"
+            step="10"
+            bind:value={settings.import.maxFiles}
+          />
+        </div>
+        <div class="field">
+          <label for="max-split-files">Agent 切章文件上限</label>
+          <input
+            id="max-split-files"
+            class="input mono"
+            type="number"
+            min="1"
+            max="50"
+            step="1"
+            bind:value={settings.import.maxSplitFiles}
+          />
+        </div>
+      </div>
+
+      <p class="hint">
+        角色设定写得多，就把输出 token 与设定集上限调高；最终仍受模型自身的上下文/输出上限约束。
+      </p>
+    </section>
+
+    <section class="block">
+      <div class="block-head">
         <h2 class="section-title">稽核</h2>
         <span class="hint">偏流畅还是偏严谨</span>
       </div>

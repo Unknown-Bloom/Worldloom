@@ -1009,6 +1009,7 @@ export async function demoInvoke(cmd: string, raw: Record<string, unknown>): Pro
         provider: { ...s.settings.provider, ...(patch.provider ?? {}) },
         generation: { ...s.settings.generation, ...(patch.generation ?? {}) },
         audit: { ...s.settings.audit, ...(patch.audit ?? {}) },
+        import: { ...s.settings.import, ...(patch.import ?? {}) },
         agents: { ...s.settings.agents, ...(patch.agents ?? {}) }
       };
       return clone(s.settings);

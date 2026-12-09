@@ -5,7 +5,8 @@
  * 而这一跳发生在同一个应用进程里，模块级变量足够。
  */
 
-import { isTauri } from './bridge';
+import { isTauri, invoke } from './bridge';
+import type { Settings } from './types';
 import type { FsUri } from 'tauri-plugin-android-fs-api';
 
 export interface PendingFile {
@@ -20,7 +21,6 @@ export function isAndroidApp(): boolean {
 }
 
 const MAX_FILES = 200;
-const MAX_FILE_BYTES = 32 * 1024 * 1024;
 const MAX_DEPTH = 6;
 
 interface PendingImport {
@@ -79,9 +79,14 @@ export async function pickAndroidFolder(): Promise<PendingFile[] | null> {
   await new Promise((resolve) => setTimeout(resolve, 80));
   await fs.persistPickerUriPermission(dir).catch(() => undefined);
   const root = await fs.getName(dir).catch(() => '');
+  const settings = await invoke<Settings>('settings_get').catch(() => null);
+  const limits = {
+    maxFiles: settings?.import?.maxFiles ?? MAX_FILES,
+    maxFileBytes: (settings?.import?.maxFileMb ?? 32) * 1024 * 1024
+  };
   const out: PendingFile[] = [];
   const stats: ScanStats = { dirs: 0, files: 0, errors: [], names: [] };
-  await walkAndroidDir(fs, dir, root, out, 0, stats);
+  await walkAndroidDir(fs, dir, root, out, 0, stats, limits);
   if (out.length === 0) {
     const detail =
       stats.errors[0] ??
@@ -100,6 +105,11 @@ interface ScanStats {
   files: number;
   errors: string[];
   names: string[];
+}
+
+interface ScanLimits {
+  maxFiles: number;
+  maxFileBytes: number;
 }
 
 function normalizeFsUri(value: unknown): FsUri | null {
@@ -130,9 +140,10 @@ async function walkAndroidDir(
   prefix: string,
   out: PendingFile[],
   depth: number,
-  stats: ScanStats
+  stats: ScanStats,
+  limits: ScanLimits
 ): Promise<void> {
-  if (depth > MAX_DEPTH || out.length >= MAX_FILES) return;
+  if (depth > MAX_DEPTH || out.length >= limits.maxFiles) return;
   let entries: Awaited<ReturnType<AndroidFsModule['readDir']>>;
   try {
     const raw: unknown = await fs.readDir(uri);
@@ -148,7 +159,7 @@ async function walkAndroidDir(
     return;
   }
   for (const entry of entries) {
-    if (out.length >= MAX_FILES) return;
+    if (out.length >= limits.maxFiles) return;
     const path = prefix ? `${prefix}/${entry.name}` : entry.name;
     const entryUri = normalizeFsUri(entry.uri);
     if (!entryUri) {
@@ -162,14 +173,14 @@ async function walkAndroidDir(
     const isDir = !supportedName && (entry.type !== 'File' || !mime);
     if (isDir) {
       stats.dirs += 1;
-      await walkAndroidDir(fs, entryUri, path, out, depth + 1, stats);
+      await walkAndroidDir(fs, entryUri, path, out, depth + 1, stats, limits);
       continue;
     }
     stats.files += 1;
     if (stats.names.length < 8) stats.names.push(entry.name);
     if (!SUPPORTED.test(entry.name)) continue;
     const byteLength = (entry as { byteLength?: number }).byteLength ?? 0;
-    if (byteLength > MAX_FILE_BYTES) continue;
+    if (byteLength > limits.maxFileBytes) continue;
     try {
       // 不用 readFileAsBase64：v31 的 JS 绑定把原始响应再交给 TextDecoder，
       // 在 Android WebView 上会报 “parameter 1 is not of type ArrayBuffer”。

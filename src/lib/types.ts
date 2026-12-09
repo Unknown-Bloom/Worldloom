@@ -222,10 +222,26 @@ export interface AuditConfig {
   hookOverdueThreshold: number;
 }
 
+export interface ImportConfig {
+  /** 单次 Agent 调用的输出 token 上限。角色卡很长时可以调高。 */
+  maxOutputTokens: number;
+  /** 抽取时每批章节数。 */
+  batchChapters: number;
+  /** 设定集合并不超过多少字。 */
+  maxSettingsChars: number;
+  /** 一次导入最多几个文件。 */
+  maxFiles: number;
+  /** 单个文件最大 MB。 */
+  maxFileMb: number;
+  /** Agent 切章最多处理几个文件。 */
+  maxSplitFiles: number;
+}
+
 export interface Settings {
   provider: ProviderConfig;
   generation: GenerationConfig;
   audit: AuditConfig;
+  import: ImportConfig;
   /** 按 Agent key 存放的思考强度与自定义提示词。 */
   agents: Record<string, AgentSetting>;
 }

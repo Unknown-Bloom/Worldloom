@@ -25,6 +25,10 @@ pub struct ImportOptions {
     pub chapters: Vec<ImportChapter>,
     pub settings_text: String,
     pub budget_cny: f64,
+    /// 单次模型调用的输出上限（token），由设置页控制。
+    pub max_output_tokens: u32,
+    /// 抽取时每批章节数，由设置页控制。
+    pub batch_chapters: usize,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -69,8 +73,7 @@ pub async fn run_import(
     }
 
     let mut ctx = AgentCtx::new(deps.provider, deps.model);
-    // 旧稿里的角色卡很啰嗦，4096 的输出预算经常在半截 JSON 处被截断。
-    ctx.max_tokens = 8192;
+    ctx.max_tokens = opts.max_output_tokens.max(512);
     let mut cost = 0.0f64;
     let mut degraded = 0usize;
     let mut warnings: Vec<String> = Vec::new();
@@ -80,7 +83,7 @@ pub async fn run_import(
         .iter()
         .map(|c| (c.idx, format!("【第{}章 {}】\n{}", c.idx, c.title, c.body)))
         .collect();
-    let batches = wl_agents::batch_chapters(&pairs, 3, 1);
+    let batches = wl_agents::batch_chapters(&pairs, opts.batch_chapters.max(1), 1);
     let total = batches.len().max(1);
     let settings = if opts.settings_text.is_empty() {
         None

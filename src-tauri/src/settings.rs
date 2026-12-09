@@ -37,6 +37,62 @@ pub struct AuditConfig {
     pub hook_overdue_threshold: i32,
 }
 
+/// 导入相关的可调参数。默认值保持保守，但都能在设置页改。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportConfig {
+    /// 单次 Agent 调用的最大输出 token；角色卡很长时可以调高。
+    #[serde(default = "default_max_output_tokens")]
+    pub max_output_tokens: u32,
+    /// 抽取时每批放几章。章越长/设定越多，越应该调小。
+    #[serde(default = "default_batch_chapters")]
+    pub batch_chapters: u32,
+    /// 设定集合并后最多送多少字给模型。
+    #[serde(default = "default_max_settings_chars")]
+    pub max_settings_chars: usize,
+    /// 一次导入最多几个文件。
+    #[serde(default = "default_max_files")]
+    pub max_files: usize,
+    /// 单个文件最大多少 MB。
+    #[serde(default = "default_max_file_mb")]
+    pub max_file_mb: usize,
+    /// Agent 切章最多处理几个文件，其余回退正则。
+    #[serde(default = "default_max_split_files")]
+    pub max_split_files: usize,
+}
+
+fn default_max_output_tokens() -> u32 {
+    8192
+}
+fn default_batch_chapters() -> u32 {
+    3
+}
+fn default_max_settings_chars() -> usize {
+    60_000
+}
+fn default_max_files() -> usize {
+    200
+}
+fn default_max_file_mb() -> usize {
+    32
+}
+fn default_max_split_files() -> usize {
+    8
+}
+
+impl Default for ImportConfig {
+    fn default() -> Self {
+        Self {
+            max_output_tokens: default_max_output_tokens(),
+            batch_chapters: default_batch_chapters(),
+            max_settings_chars: default_max_settings_chars(),
+            max_files: default_max_files(),
+            max_file_mb: default_max_file_mb(),
+            max_split_files: default_max_split_files(),
+        }
+    }
+}
+
 /// 单个 Agent 的用户配置。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -64,6 +120,8 @@ pub struct Settings {
     pub provider: ProviderConfig,
     pub generation: GenerationConfig,
     pub audit: AuditConfig,
+    #[serde(default)]
+    pub import: ImportConfig,
     /// 按 task 键存放的 Agent 配置。用 map 而不是固定字段：以后加 Agent 不用改表结构。
     #[serde(default)]
     pub agents: BTreeMap<String, AgentConfig>,
@@ -88,6 +146,7 @@ impl Default for Settings {
                 bias: "fluent".into(),
                 hook_overdue_threshold: 8,
             },
+            import: ImportConfig::default(),
             agents: default_agents(),
         }
     }
@@ -144,6 +203,12 @@ impl Settings {
             }
         }
         // 已知 key 之外的条目保留（向前兼容用户手写的 task），不在这里清理。
+        self.import.max_output_tokens = self.import.max_output_tokens.clamp(512, 131_072);
+        self.import.batch_chapters = self.import.batch_chapters.clamp(1, 10);
+        self.import.max_settings_chars = self.import.max_settings_chars.clamp(5_000, 2_000_000);
+        self.import.max_files = self.import.max_files.clamp(10, 5_000);
+        self.import.max_file_mb = self.import.max_file_mb.clamp(1, 512);
+        self.import.max_split_files = self.import.max_split_files.clamp(1, 50);
 
         if self.provider.provider != "deepseek" {
             return;

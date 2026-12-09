@@ -32,14 +32,8 @@ use crate::settings::Settings;
 use crate::sink::TauriSink;
 use crate::AppState;
 
-/// 一次导入最多接受的文件数。再多基本是误选了整个网盘目录。
-const MAX_FILES: usize = 200;
-/// 单个文件上限。超过这个体积的 docx/epub 在手机上解析本身就会卡死。
-const MAX_FILE_BYTES: usize = 32 * 1024 * 1024;
-/// 一次导入的总字数上限：防止把整个网盘目录当成一本书读进内存。
+/// 一次导入的总字数兜底：防止把整个网盘目录当成一本书读进内存。
 const MAX_TOTAL_CHARS: usize = 12_000_000;
-/// 设定集合并后的上限。设定会随每一批正文一起送给抽取模型，不能无限长。
-const MAX_SETTINGS_CHARS: usize = 60_000;
 /// 交给规划 Agent 的单文件摘要长度。
 const SAMPLE_CHARS: usize = 700;
 /// 交给规划 Agent 的文件数上限（其余只列文件名）。
@@ -91,6 +85,8 @@ pub struct ImportSession {
     /// 是否至少有一个文件成功用 Agent 切了章。
     pub agent_split: bool,
     pub warnings: Vec<String>,
+    /// 设定集合并上限（字数），来自设置页。
+    pub max_settings_chars: usize,
     pub created_at: std::time::Instant,
 }
 
@@ -305,6 +301,8 @@ pub async fn import_run(
         provider,
         settings.provider.model.clone(),
         settings.profiles(),
+        settings.import.max_output_tokens,
+        settings.import.batch_chapters as usize,
     );
     Ok(json!({ "jobId": job_id }))
 }
@@ -323,15 +321,17 @@ pub async fn import_plan(
     if files.is_empty() {
         return Err(AppError::bad_request("没有选择任何文件"));
     }
-    if files.len() > MAX_FILES {
+    let settings = Settings::load(&state.db)?;
+    let max_files = settings.import.max_files;
+    if files.len() > max_files {
         return Err(AppError::bad_request(format!(
-            "一次最多导入 {MAX_FILES} 个文件，当前选了 {} 个",
+            "一次最多导入 {max_files} 个文件，当前选了 {} 个（可在设置 → 导入里调整）",
             files.len()
         )));
     }
     let hint = hint.unwrap_or_default();
     let mut warnings = Vec::new();
-    let mut cached = decode_files(files, &mut warnings)?;
+    let mut cached = decode_files(files, settings.import.max_file_mb, &mut warnings)?;
     cached.sort_by(|a, b| natural_cmp(&a.key, &b.key));
     if cached.is_empty() {
         return Err(AppError::bad_request(
@@ -344,7 +344,6 @@ pub async fn import_plan(
     let mut agent_split = false;
 
     if use_agent.unwrap_or(true) {
-        let settings = Settings::load(&state.db)?;
         if crate::providers::is_mock(&settings) {
             warnings.push("当前是离线演示模型：文件分类与标签来自本地规则".into());
         } else {
@@ -353,6 +352,7 @@ pub async fn import_plan(
                     let mut ctx = AgentCtx::new(provider.as_ref(), &settings.provider.model)
                         .with_profiles(settings.profiles());
                     ctx.temperature = 0.2;
+                    ctx.max_tokens = settings.import.max_output_tokens.max(512);
                     match wl_agents::plan_import(&ctx, &build_brief(&cached), &hint).await {
                         Ok(out) => {
                             used_agent = true;
@@ -363,9 +363,13 @@ pub async fn import_plan(
                     if cached.iter().any(|f| {
                         matches!(f.role, ImportFileRole::Manuscript | ImportFileRole::Draft)
                     }) {
-                        ctx.max_tokens = 2048;
-                        agent_split =
-                            plan_chapters_with_agent(&ctx, &mut cached, &mut warnings).await;
+                        agent_split = plan_chapters_with_agent(
+                            &ctx,
+                            &mut cached,
+                            settings.import.max_split_files,
+                            &mut warnings,
+                        )
+                        .await;
                     }
                 }
                 Err(e) => warnings.push(format!("Agent 规划不可用（{e}），已按本地规则整理")),
@@ -380,6 +384,7 @@ pub async fn import_plan(
         used_agent,
         agent_split,
         warnings,
+        max_settings_chars: settings.import.max_settings_chars,
         created_at: std::time::Instant::now(),
     });
     let session_id = format!("import_{}", uuid::Uuid::new_v4().simple());
@@ -441,6 +446,7 @@ pub async fn import_run_plan(
 
     let settings_text = cap_settings(
         settings_text.unwrap_or_else(|| built.settings_text.clone()),
+        session.max_settings_chars,
         &mut Vec::new(),
     )
     .0;
@@ -467,6 +473,8 @@ pub async fn import_run_plan(
         provider,
         settings.provider.model.clone(),
         settings.profiles(),
+        settings.import.max_output_tokens,
+        settings.import.batch_chapters as usize,
     );
     Ok(json!({ "jobId": job_id }))
 }
@@ -499,8 +507,10 @@ fn prune_sessions(map: &mut HashMap<String, Arc<ImportSession>>) {
 
 fn decode_files(
     inputs: Vec<ImportFileInput>,
+    max_file_mb: usize,
     warnings: &mut Vec<String>,
 ) -> Result<Vec<CachedFile>, AppError> {
+    let max_file_bytes = max_file_mb.max(1) * 1024 * 1024;
     let mut out = Vec::new();
     let mut total_chars = 0usize;
     for input in inputs {
@@ -528,10 +538,10 @@ fn decode_files(
                 continue;
             }
         };
-        if bytes.len() > MAX_FILE_BYTES {
+        if bytes.len() > max_file_bytes {
             warnings.push(format!(
-                "{key}：超过 {} MB，已跳过",
-                MAX_FILE_BYTES / 1024 / 1024
+                "{key}：超过 {} MB，已跳过（可在设置 → 导入里调整）",
+                max_file_mb.max(1)
             ));
             continue;
         }
@@ -1080,14 +1090,13 @@ fn find_file_index(files: &[CachedFile], path: &str) -> Option<usize> {
 // 预览与落库
 // ---------------------------------------------------------------------------
 
-/// 一次导入最多让 Agent 切几个文件，其余回退正则，避免十来个文件时等待过久。
-const MAX_SPLIT_FILES: usize = 8;
 const MAX_SPLIT_CANDIDATES: usize = 800;
 const MAX_SPLIT_CANDIDATE_CHARS: usize = 30_000;
 
 async fn plan_chapters_with_agent(
     ctx: &AgentCtx<'_>,
     files: &mut [CachedFile],
+    max_split_files: usize,
     warnings: &mut Vec<String>,
 ) -> bool {
     let mut any = false;
@@ -1096,10 +1105,11 @@ async fn plan_chapters_with_agent(
         if !matches!(f.role, ImportFileRole::Manuscript | ImportFileRole::Draft) {
             continue;
         }
-        if calls >= MAX_SPLIT_FILES {
+        if calls >= max_split_files.max(1) {
             warnings.push(format!(
                 "{}：超过 {} 个文件，后面的改用正则切章",
-                f.key, MAX_SPLIT_FILES
+                f.key,
+                max_split_files.max(1)
             ));
             break;
         }
@@ -1242,7 +1252,7 @@ fn build_preview(
         }
         settings.push_str(&format!("## {}\n{}", f.key, f.text));
     }
-    let settings_text = cap_settings(settings, &mut warnings).0;
+    let settings_text = cap_settings(settings, session.max_settings_chars, &mut warnings).0;
 
     let mut chapters: Vec<BuiltChapter> = Vec::new();
     let mut idx = 0i32;
@@ -1366,13 +1376,16 @@ fn is_fallback_title(title: &str) -> bool {
     t.is_empty() || (t.starts_with('第') && t.ends_with('节')) || matches!(t, "按长度切分" | "片段")
 }
 
-fn cap_settings(mut text: String, warnings: &mut Vec<String>) -> (String, bool) {
-    if text.chars().count() > MAX_SETTINGS_CHARS {
-        let truncated: String = text.chars().take(MAX_SETTINGS_CHARS).collect();
+fn cap_settings(
+    mut text: String,
+    limit: usize,
+    warnings: &mut Vec<String>,
+) -> (String, bool) {
+    if text.chars().count() > limit {
+        let truncated: String = text.chars().take(limit).collect();
         text = truncated;
         warnings.push(format!(
-            "设定集超过 {} 字，已截断；建议只保留人物卡与世界观核心条目",
-            MAX_SETTINGS_CHARS
+            "设定集超过 {limit} 字，已截断；可在设置 → 导入里调高上限"
         ));
         return (text, true);
     }
@@ -1514,6 +1527,8 @@ fn spawn_import_job(
     provider: Arc<dyn LlmProvider>,
     model: String,
     agents: wl_agents::AgentProfiles,
+    max_output_tokens: u32,
+    batch_chapters: usize,
 ) -> String {
     let (job_id, cancel) = jobs.create("import", &world_id);
     let job = job_id.clone();
@@ -1544,6 +1559,8 @@ fn spawn_import_job(
             chapters,
             settings_text,
             budget_cny: 0.0,
+            max_output_tokens,
+            batch_chapters,
         };
         match wl_engine::run_import(deps, opts).await {
             Ok(report) => {
@@ -1772,6 +1789,7 @@ mod tests {
             used_agent: false,
             agent_split: false,
             warnings: Vec::new(),
+            max_settings_chars: 60_000,
             created_at: std::time::Instant::now(),
         };
         let built = build_preview(&session, &HashMap::new(), None, &[]);
@@ -1809,6 +1827,7 @@ mod tests {
             used_agent: true,
             agent_split: true,
             warnings: Vec::new(),
+            max_settings_chars: 60_000,
             created_at: std::time::Instant::now(),
         };
         let built = build_preview(&session, &HashMap::new(), None, &[]);
