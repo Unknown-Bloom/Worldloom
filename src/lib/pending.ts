@@ -171,8 +171,13 @@ async function walkAndroidDir(
     const byteLength = (entry as { byteLength?: number }).byteLength ?? 0;
     if (byteLength > MAX_FILE_BYTES) continue;
     try {
-      const bytesBase64 = await fs.readFileAsBase64(entryUri);
-      out.push({ name: entry.name, relativePath: path, bytesBase64 });
+      // 不用 readFileAsBase64：v31 的 JS 绑定把原始响应再交给 TextDecoder，
+      // 在 Android WebView 上会报 “parameter 1 is not of type ArrayBuffer”。
+      // readFile 直接返回字节，自己转 base64 更稳。
+      const raw = await fs.readFile(entryUri);
+      const bytes =
+        raw instanceof Uint8Array ? raw : new Uint8Array(raw as unknown as ArrayBuffer);
+      out.push({ name: entry.name, relativePath: path, bytesBase64: bytesToBase64(bytes) });
     } catch (error) {
       stats.errors.push(`读取「${path}」失败：${String(error)}`);
     }
