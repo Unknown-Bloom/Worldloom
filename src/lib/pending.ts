@@ -105,13 +105,23 @@ interface ScanStats {
 function normalizeFsUri(value: unknown): FsUri | null {
   if (!value || typeof value !== 'object') return null;
   const obj = value as { uri?: unknown };
-  if (typeof obj.uri === 'string') return value as FsUri;
-  // 不同版本/DTO 层可能把 FsUri 包一层，这里做个兼容。
-  if (obj.uri && typeof obj.uri === 'object') {
+  let candidate: FsUri | null = null;
+  if (typeof obj.uri === 'string') {
+    candidate = value as FsUri;
+  } else if (obj.uri && typeof obj.uri === 'object') {
+    // 不同版本/DTO 层可能把 FsUri 包一层，这里做个兼容。
     const inner = obj.uri as { uri?: unknown; documentTopTreeUri?: unknown };
-    if (typeof inner.uri === 'string') return inner as FsUri;
+    if (typeof inner.uri === 'string') candidate = inner as FsUri;
   }
-  return null;
+  if (!candidate) return null;
+  // 部分 provider 不返回 documentTopTreeUri，而插件内部会 `!!` 强解，
+  // 直接导致 readDir 崩溃。这里从 document URI 反推出 tree URI 补上。
+  if (!candidate.documentTopTreeUri && candidate.uri.startsWith('content://')) {
+    const marker = candidate.uri.indexOf('/document/');
+    candidate.documentTopTreeUri =
+      marker > 0 ? candidate.uri.slice(0, marker) : candidate.uri;
+  }
+  return candidate;
 }
 
 async function walkAndroidDir(
@@ -140,12 +150,17 @@ async function walkAndroidDir(
   for (const entry of entries) {
     if (out.length >= MAX_FILES) return;
     const path = prefix ? `${prefix}/${entry.name}` : entry.name;
+    const entryUri = normalizeFsUri(entry.uri);
+    if (!entryUri) {
+      stats.errors.push(`「${path}」没有可用的 URI`);
+      continue;
+    }
     const mime = (entry as { mimeType?: string }).mimeType;
     // 正常情况看 type；少数 provider 不给 type 时，用「没有 MIME 且扩展名不支持」判目录。
     const isDir = entry.type !== 'File' || (!mime && !SUPPORTED.test(entry.name));
     if (isDir) {
       stats.dirs += 1;
-      await walkAndroidDir(fs, entry.uri, path, out, depth + 1, stats);
+      await walkAndroidDir(fs, entryUri, path, out, depth + 1, stats);
       continue;
     }
     stats.files += 1;
@@ -153,7 +168,7 @@ async function walkAndroidDir(
     if (!SUPPORTED.test(entry.name)) continue;
     if ((entry.byteLength ?? 0) > MAX_FILE_BYTES) continue;
     try {
-      const bytesBase64 = await fs.readFileAsBase64(entry.uri);
+      const bytesBase64 = await fs.readFileAsBase64(entryUri);
       out.push({ name: entry.name, relativePath: path, bytesBase64 });
     } catch (error) {
       stats.errors.push(`读取「${path}」失败：${String(error)}`);
