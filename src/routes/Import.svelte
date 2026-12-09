@@ -245,15 +245,12 @@
     planError = '';
     try {
       const payload = await pickAndroidFolder();
-      if (payload.length === 0) {
-        toast('文件夹里没有可导入的 txt / md / docx / epub', 'error');
-        return;
-      }
+      if (!payload) return;
       selectedFiles = payload;
       await planFiles(payload);
     } catch (error) {
       planError = errorText(error);
-      toast(`文件夹打不开：${planError}`, 'error');
+      toast(`读取文件夹失败：${planError}`, 'error');
     } finally {
       readingFolder = false;
     }

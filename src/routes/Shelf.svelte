@@ -122,13 +122,9 @@
     readingFiles = true;
     try {
       const payload = await pickAndroidFolder();
-      if (payload.length === 0) {
-        toast('文件夹里没有可导入的 txt / md / docx / epub', 'error');
-      } else {
-        await usePayload(payload);
-      }
+      if (payload) await usePayload(payload);
     } catch (error) {
-      toast(`文件夹打不开：${errorText(error)}`, 'error');
+      toast(`读取文件夹失败：${errorText(error)}`, 'error');
     } finally {
       readingFiles = false;
     }

@@ -69,46 +69,94 @@ export async function filesToPayload(list: FileList | File[]): Promise<PendingFi
  * tauri-plugin-android-fs 的 SAF API：先选目录，再递归读目录，
  * 把支持的文件读成 base64 交给现有导入管线。
  */
-export async function pickAndroidFolder(): Promise<PendingFile[]> {
+export async function pickAndroidFolder(): Promise<PendingFile[] | null> {
   const fs = await import('tauri-plugin-android-fs-api');
-  const dir = await fs.showOpenDirPicker();
-  if (!dir) return [];
+  const picked = await fs.showOpenDirPicker();
+  if (!picked) return null;
+  const dir = normalizeFsUri(picked);
+  if (!dir) throw new Error('系统选择器没有返回可用的目录 URI');
+  // 部分机型在 Activity 返回后授权还没落稳，等一拍再读；同时持久化一次授权。
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  await fs.persistPickerUriPermission(dir).catch(() => undefined);
   const root = await fs.getName(dir).catch(() => '');
   const out: PendingFile[] = [];
-  await walkAndroidDir(fs, dir, root, out, 0);
+  const stats: ScanStats = { dirs: 0, files: 0, errors: [], names: [] };
+  await walkAndroidDir(fs, dir, root, out, 0, stats);
+  if (out.length === 0) {
+    const detail =
+      stats.errors[0] ??
+      `读到 ${stats.dirs} 个子目录、${stats.files} 个文件：${
+        stats.names.slice(0, 6).join('、') || '目录为空'
+      }`;
+    throw new Error(detail);
+  }
   return out;
 }
 
 type AndroidFsModule = typeof import('tauri-plugin-android-fs-api');
+
+interface ScanStats {
+  dirs: number;
+  files: number;
+  errors: string[];
+  names: string[];
+}
+
+function normalizeFsUri(value: unknown): FsUri | null {
+  if (!value || typeof value !== 'object') return null;
+  const obj = value as { uri?: unknown };
+  if (typeof obj.uri === 'string') return value as FsUri;
+  // 不同版本/DTO 层可能把 FsUri 包一层，这里做个兼容。
+  if (obj.uri && typeof obj.uri === 'object') {
+    const inner = obj.uri as { uri?: unknown; documentTopTreeUri?: unknown };
+    if (typeof inner.uri === 'string') return inner as FsUri;
+  }
+  return null;
+}
 
 async function walkAndroidDir(
   fs: AndroidFsModule,
   uri: FsUri,
   prefix: string,
   out: PendingFile[],
-  depth: number
+  depth: number,
+  stats: ScanStats
 ): Promise<void> {
   if (depth > MAX_DEPTH || out.length >= MAX_FILES) return;
   let entries: Awaited<ReturnType<AndroidFsModule['readDir']>>;
   try {
-    entries = await fs.readDir(uri);
-  } catch {
-    // 某个子目录没有授权或 provider 不支持列举时，跳过它，不拖垮整次导入。
+    const raw: unknown = await fs.readDir(uri);
+    if (Array.isArray(raw)) {
+      entries = raw as Awaited<ReturnType<AndroidFsModule['readDir']>>;
+    } else {
+      const wrapped = (raw as { entries?: unknown })?.entries;
+      if (!Array.isArray(wrapped)) throw new Error('目录列表返回格式异常');
+      entries = wrapped as Awaited<ReturnType<AndroidFsModule['readDir']>>;
+    }
+  } catch (error) {
+    stats.errors.push(`读取「${prefix || '所选目录'}」失败：${String(error)}`);
     return;
   }
   for (const entry of entries) {
     if (out.length >= MAX_FILES) return;
     const path = prefix ? `${prefix}/${entry.name}` : entry.name;
-    if (entry.type === 'Dir') {
-      await walkAndroidDir(fs, entry.uri, path, out, depth + 1);
+    const mime = (entry as { mimeType?: string }).mimeType;
+    // 正常情况看 type；少数 provider 不给 type 时，用「没有 MIME 且扩展名不支持」判目录。
+    const isDir = entry.type !== 'File' || (!mime && !SUPPORTED.test(entry.name));
+    if (isDir) {
+      stats.dirs += 1;
+      await walkAndroidDir(fs, entry.uri, path, out, depth + 1, stats);
       continue;
     }
-    if (!SUPPORTED.test(entry.name) || entry.byteLength > MAX_FILE_BYTES) continue;
+    stats.files += 1;
+    if (stats.names.length < 8) stats.names.push(entry.name);
+    if (!SUPPORTED.test(entry.name)) continue;
+    if ((entry.byteLength ?? 0) > MAX_FILE_BYTES) continue;
     try {
       const bytesBase64 = await fs.readFileAsBase64(entry.uri);
       out.push({ name: entry.name, relativePath: path, bytesBase64 });
-    } catch {
-      // 单个文件读不出来时跳过，让其余稿子继续导入。
+    } catch (error) {
+      stats.errors.push(`读取「${path}」失败：${String(error)}`);
     }
   }
 }
