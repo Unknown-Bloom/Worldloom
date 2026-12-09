@@ -156,8 +156,10 @@ async function walkAndroidDir(
       continue;
     }
     const mime = (entry as { mimeType?: string }).mimeType;
-    // 正常情况看 type；少数 provider 不给 type 时，用「没有 MIME 且扩展名不支持」判目录。
-    const isDir = entry.type !== 'File' || (!mime && !SUPPORTED.test(entry.name));
+    // 以「扩展名是否是我们支持的稿子」优先：部分 provider 的 MIME 不可靠，
+    // 会把 .txt 也标成目录；只要名字像稿子，就按文件去读。
+    const supportedName = SUPPORTED.test(entry.name);
+    const isDir = !supportedName && (entry.type !== 'File' || !mime);
     if (isDir) {
       stats.dirs += 1;
       await walkAndroidDir(fs, entryUri, path, out, depth + 1, stats);
