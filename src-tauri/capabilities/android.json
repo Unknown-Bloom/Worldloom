@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/android-schema.json",
+  "identifier": "android-fs",
+  "description": "Android SAF：选择小说文件夹并读取用户选中的稿子",
+  "platforms": ["android"],
+  "windows": ["main"],
+  "permissions": ["android-fs:default"]
+}

@@ -16,7 +16,9 @@
   import { fmtNum, fmtWords, fmtCny } from '../lib/labels';
   import {
     filesToPayload,
+    isAndroidApp,
     parseTags,
+    pickAndroidFolder,
     takePendingImport,
     textToPendingFile,
     type PendingFile
@@ -57,6 +59,7 @@
   let world = $state<WorldDetail | null>(null);
   let plan = $state<ImportPlan | null>(null);
   let planning = $state(false);
+  let readingFolder = $state(false);
   let refreshing = $state(false);
   let planError = $state('');
   let hint = $state('');
@@ -78,6 +81,7 @@
   let jobId = '';
   let unlisten: UnlistenFn | null = null;
   let unlistenError: UnlistenFn | null = null;
+  const androidApp = isAndroidApp();
 
   let meta = $state<ImportMeta>({
     title: '',
@@ -234,6 +238,27 @@
     }
   }
 
+  /** Android 系统目录选择器：官方的 file input 不支持选文件夹。 */
+  async function chooseAndroidFolder(): Promise<void> {
+    if (planning || readingFolder) return;
+    readingFolder = true;
+    planError = '';
+    try {
+      const payload = await pickAndroidFolder();
+      if (payload.length === 0) {
+        toast('文件夹里没有可导入的 txt / md / docx / epub', 'error');
+        return;
+      }
+      selectedFiles = payload;
+      await planFiles(payload);
+    } catch (error) {
+      planError = errorText(error);
+      toast(`文件夹打不开：${planError}`, 'error');
+    } finally {
+      readingFolder = false;
+    }
+  }
+
   /** 编辑区里还没并进正文的片段：包成虚拟草稿文件，与文件夹里的稿子一起规划。 */
   async function addEditingDraft(): Promise<void> {
     const text = editingText.trim();
@@ -378,28 +403,43 @@
       </p>
 
       {#if !plan}
-        <label
-          class="drop"
-          class:dragging
-          ondragover={(event) => {
-            event.preventDefault();
-            dragging = true;
-          }}
-          ondragleave={() => (dragging = false)}
-          ondrop={onDrop}
-        >
-          <input
-            class="file-input"
-            type="file"
-            multiple
-            webkitdirectory
-            aria-label="选择小说文件夹"
-            onchange={onFolder}
-          />
-          <span class="drop-icon"><Icon name="folder" size={26} /></span>
-          <span class="drop-title">{planning ? 'Agent 正在读你的稿子…' : '选择小说文件夹'}</span>
-          <span class="drop-hint">TXT · Markdown · DOCX · EPUB，自动识别 UTF-8 / GBK</span>
-        </label>
+        {#if androidApp}
+          <button
+            class="drop"
+            type="button"
+            disabled={planning || readingFolder}
+            onclick={chooseAndroidFolder}
+          >
+            <span class="drop-icon"><Icon name="folder" size={26} /></span>
+            <span class="drop-title">
+              {readingFolder ? '正在读取文件夹…' : planning ? 'Agent 正在读你的稿子…' : '选择小说文件夹'}
+            </span>
+            <span class="drop-hint">系统目录选择器 · 会递归读取子文件夹</span>
+          </button>
+        {:else}
+          <label
+            class="drop"
+            class:dragging
+            ondragover={(event) => {
+              event.preventDefault();
+              dragging = true;
+            }}
+            ondragleave={() => (dragging = false)}
+            ondrop={onDrop}
+          >
+            <input
+              class="file-input"
+              type="file"
+              multiple
+              webkitdirectory
+              aria-label="选择小说文件夹"
+              onchange={onFolder}
+            />
+            <span class="drop-icon"><Icon name="folder" size={26} /></span>
+            <span class="drop-title">{planning ? 'Agent 正在读你的稿子…' : '选择小说文件夹'}</span>
+            <span class="drop-hint">TXT · Markdown · DOCX · EPUB，自动识别 UTF-8 / GBK</span>
+          </label>
+        {/if}
 
         <div class="pick-row">
           <label class="pick-file">
@@ -876,16 +916,25 @@
     align-items: center;
     justify-content: center;
     gap: 7px;
+    width: 100%;
     min-height: 168px;
     padding: 22px 18px;
     border: 1px dashed var(--hairline-strong);
     border-radius: var(--radius);
     background: rgba(251, 248, 240, 0.5);
+    color: inherit;
+    font-family: inherit;
     cursor: pointer;
     text-align: center;
+    appearance: none;
     transition:
       border-color 0.18s var(--ease),
       background-color 0.18s var(--ease);
+  }
+
+  .drop:disabled {
+    opacity: 0.7;
+    cursor: default;
   }
 
   .drop:hover,

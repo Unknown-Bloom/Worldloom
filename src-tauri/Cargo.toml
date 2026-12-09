@@ -33,3 +33,4 @@ chrono.workspace = true
 uuid.workspace = true
 blake3.workspace = true
 base64 = "0.22"
+tauri-plugin-android-fs = "31.0.1"

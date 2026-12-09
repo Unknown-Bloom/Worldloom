@@ -12,7 +12,8 @@
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",
-    "svelte": "^5.60.2"
+    "svelte": "^5.60.2",
+    "tauri-plugin-android-fs-api": "31.0.1"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.3.3",

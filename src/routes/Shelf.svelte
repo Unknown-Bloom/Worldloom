@@ -6,7 +6,14 @@
   import { rememberWorld, forgetWorld } from '../lib/session.svelte';
   import { toast } from '../lib/toast.svelte';
   import { fmtNum } from '../lib/labels';
-  import { filesToPayload, parseTags, stashPendingImport, type PendingFile } from '../lib/pending';
+  import {
+    filesToPayload,
+    isAndroidApp,
+    parseTags,
+    pickAndroidFolder,
+    stashPendingImport,
+    type PendingFile
+  } from '../lib/pending';
   import Icon from '../lib/components/Icon.svelte';
   import Sheet from '../lib/components/Sheet.svelte';
   import WorldCard from '../lib/components/WorldCard.svelte';
@@ -20,6 +27,7 @@
   let pendingFiles = $state<PendingFile[]>([]);
   let deleteTarget = $state<World | null>(null);
   let deleting = $state(false);
+  const androidApp = isAndroidApp();
 
   const genres = [
     '科幻',
@@ -87,18 +95,40 @@
     sheetOpen = true;
   }
 
+  async function usePayload(payload: PendingFile[]): Promise<void> {
+    pendingFiles = payload;
+    if (payload.length === 0) {
+      toast('这些文件都不是 txt / md / docx / epub', 'error');
+    } else {
+      toast(`已读入 ${payload.length} 个文件，创建后由 Agent 规划`);
+    }
+  }
+
   async function readFiles(list: FileList | null): Promise<void> {
     if (!list || list.length === 0) return;
     readingFiles = true;
     try {
-      pendingFiles = await filesToPayload(list);
-      if (pendingFiles.length === 0) {
-        toast('这些文件都不是 txt / md / docx / epub', 'error');
-      } else {
-        toast(`已读入 ${pendingFiles.length} 个文件，创建后由 Agent 规划`);
-      }
+      await usePayload(await filesToPayload(list));
     } catch (error) {
       toast(`读不动文件：${errorText(error)}`, 'error');
+    } finally {
+      readingFiles = false;
+    }
+  }
+
+  /** Android 走系统目录选择器（SAF），WebView 不支持 webkitdirectory。 */
+  async function chooseAndroidFolder(): Promise<void> {
+    if (readingFiles) return;
+    readingFiles = true;
+    try {
+      const payload = await pickAndroidFolder();
+      if (payload.length === 0) {
+        toast('文件夹里没有可导入的 txt / md / docx / epub', 'error');
+      } else {
+        await usePayload(payload);
+      }
+    } catch (error) {
+      toast(`文件夹打不开：${errorText(error)}`, 'error');
     } finally {
       readingFiles = false;
     }
@@ -348,18 +378,30 @@
     {#if form.entryMode === 'import'}
       <div class="import-pick">
         <div class="import-actions">
-          <label class="pick-btn">
-            <input
-              class="file-input"
-              type="file"
-              multiple
-              webkitdirectory
-              onchange={onFolder}
-              aria-label="选择小说文件夹"
-            />
-            <Icon name="folder" size={15} />
-            选择小说文件夹
-          </label>
+          {#if androidApp}
+            <button
+              class="pick-btn"
+              type="button"
+              disabled={readingFiles}
+              onclick={chooseAndroidFolder}
+            >
+              <Icon name="folder" size={15} />
+              {readingFiles ? '正在读取文件夹…' : '选择小说文件夹'}
+            </button>
+          {:else}
+            <label class="pick-btn">
+              <input
+                class="file-input"
+                type="file"
+                multiple
+                webkitdirectory
+                onchange={onFolder}
+                aria-label="选择小说文件夹"
+              />
+              <Icon name="folder" size={15} />
+              选择小说文件夹
+            </label>
+          {/if}
           <label class="pick-btn">
             <input
               class="file-input"
