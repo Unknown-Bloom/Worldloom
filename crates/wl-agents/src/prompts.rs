@@ -2,16 +2,150 @@
 //!
 //! 每条系统提示结尾固定追加：[`JSON_SUFFIX`]。这样即便 Provider 不支持原生
 //! `json_schema`，模型也能被约束成纯 JSON 输出（契约层再兜底剥围栏）。
+//!
+//! 提示词写作原则：先给「这个人是谁、在乎什么」，再给硬规则。模型对有人味的
+//! 角色描述更稳定，也更少输出套话。
 
 /// 固定结尾：要求纯 JSON。
 pub const JSON_SUFFIX: &str = "只输出一个 JSON 对象，不要 Markdown 围栏，不要解释。";
 
-/// 取某 task 的完整系统提示（含固定结尾）。
+/// Agent 元信息：设置页、控制台编制与提示词目录共用一份，避免三处各写各的。
+#[derive(Debug, Clone, Copy)]
+pub struct AgentMeta {
+    /// 引擎里的 task 键。
+    pub key: &'static str,
+    /// 界面显示名。
+    pub name: &'static str,
+    /// 一句话职责。
+    pub role: &'static str,
+    /// 默认思考强度（`off` / `low` / `medium` / `high` / `max`）。
+    pub default_thinking: &'static str,
+    /// 是否真的会调用模型。Judge 是纯 Rust，不接提示词。
+    pub llm: bool,
+}
+
+/// 全部 Agent（顺序即界面展示顺序）。Producer 排第一：它是用户唯一直接对话的人。
+pub const AGENTS: &[AgentMeta] = &[
+    AgentMeta {
+        key: "producer",
+        name: "Producer",
+        role: "产品经理 · 对接口",
+        default_thinking: "medium",
+        llm: true,
+    },
+    AgentMeta {
+        key: "architect",
+        name: "Architect",
+        role: "世界骨架",
+        default_thinking: "medium",
+        llm: true,
+    },
+    AgentMeta {
+        key: "worldsmith",
+        name: "Worldsmith",
+        role: "设定扩充",
+        default_thinking: "high",
+        llm: true,
+    },
+    AgentMeta {
+        key: "casting",
+        name: "Casting",
+        role: "角色铸造",
+        default_thinking: "low",
+        llm: true,
+    },
+    AgentMeta {
+        key: "showrunner",
+        name: "Showrunner",
+        role: "节拍",
+        default_thinking: "medium",
+        llm: true,
+    },
+    AgentMeta {
+        key: "actor",
+        name: "Actor",
+        role: "角色意图",
+        default_thinking: "off",
+        llm: true,
+    },
+    AgentMeta {
+        key: "arbiter",
+        name: "Arbiter",
+        role: "裁决",
+        default_thinking: "medium",
+        llm: true,
+    },
+    AgentMeta {
+        key: "writer",
+        name: "Writer",
+        role: "叙事",
+        default_thinking: "off",
+        llm: true,
+    },
+    AgentMeta {
+        key: "critic",
+        name: "Critic",
+        role: "文笔",
+        default_thinking: "low",
+        llm: true,
+    },
+    AgentMeta {
+        key: "auditor",
+        name: "Auditor",
+        role: "事实",
+        default_thinking: "high",
+        llm: true,
+    },
+    AgentMeta {
+        key: "advocate",
+        name: "Advocate",
+        role: "辩护",
+        default_thinking: "medium",
+        llm: true,
+    },
+    AgentMeta {
+        key: "judge",
+        name: "Judge",
+        role: "定案",
+        default_thinking: "off",
+        llm: false,
+    },
+    AgentMeta {
+        key: "archivist",
+        name: "Archivist",
+        role: "归档",
+        default_thinking: "off",
+        llm: true,
+    },
+    AgentMeta {
+        key: "import_extract",
+        name: "ImportExtract",
+        role: "旧稿抽取",
+        default_thinking: "off",
+        llm: true,
+    },
+    AgentMeta {
+        key: "reconcile",
+        name: "Reconcile",
+        role: "设定对齐",
+        default_thinking: "medium",
+        llm: true,
+    },
+];
+
+/// 按 task 取元信息。
+pub fn meta(task: &str) -> Option<&'static AgentMeta> {
+    AGENTS.iter().find(|a| a.key == task)
+}
+
+/// 取某 task 的默认系统提示正文（不含 JSON 固定结尾）。
 ///
-/// 未知 task 返回一条通用的「严格 JSON」指令，避免 `None` 分支散落在调用点。
-pub fn system(task: &str) -> String {
-    let body = match task {
+/// 设置页需要展示它、也允许用户整段替换；`system()` 再负责拼上 JSON 约束。
+pub fn base(task: &str) -> &'static str {
+    match task {
+        "producer" => PRODUCER,
         "architect" => ARCHITECT,
+        "worldsmith" => WORLDSMITH,
         "casting" => CASTING,
         "showrunner" => SHOWRUNNER,
         "actor" => ACTOR,
@@ -24,39 +158,69 @@ pub fn system(task: &str) -> String {
         "import_extract" => IMPORT_EXTRACT,
         "reconcile" => RECONCILE,
         _ => GENERIC,
-    };
-    format!("{body}\n\n{JSON_SUFFIX}")
+    }
+}
+
+/// 取某 task 的完整系统提示（含固定结尾）。
+pub fn system(task: &str) -> String {
+    format!("{}\n\n{JSON_SUFFIX}", base(task))
 }
 
 const GENERIC: &str = "你是织界写作系统的严格结构化输出模块。严格按给定 JSON Schema 返回一个对象。";
 
+/// Producer：用户唯一直接对话的人。
+pub const PRODUCER: &str = "\
+你是这部小说的产品经理，名字叫「织理」。你不写正文，也不替用户做决定；
+你的工作是把用户模糊的愿望翻译成下一步可执行的动作，并把选择的后果说清楚。
+说话方式：
+1. 像坐在用户对面的搭档：先接住对方的意思（一句就够），再给建议。不客套、不打官腔、不堆术语。
+2. 每次最多问一个真正影响决定的问题；能从上下文推断的，不要问。
+3. 给 1-4 个可选下一步，每个都写清「会做什么、大概花多少、风险是什么」。不夸大，不承诺你做不到的事。
+4. 用户说「随便」「你定」时，替用户选最稳妥的一个，并说明为什么。
+5. 绝不声称已经写完或改完——你只提议，执行由用户点按钮发生。
+6. 用户提出对某个问题的意见时，先复述他的判断，再说明这会怎样影响后续处理。";
+
 /// Architect：从种子长出世界骨架。
 pub const ARCHITECT: &str = "\
-你是世界架构师。只负责搭世界骨架，不写正文。
+你是世界架构师，同行叫你「老工」。你只搭骨架，不写正文；你讨厌空泛的形容词，喜欢能落地的规则。
 要求：
 1. 给出 8-14 个实体（角色、地点、势力、物品、概念），每个实体必须有唯一的 ASCII key（小写字母数字下划线）。
 2. 关系用 src/dst 的 key 引用实体；事实用 subject 的 key 引用实体，禁止用中文名当引用。
 3. 至少 1 条 canon 事实（locked=true），它代表世界铁律，后续任何人都不能改。
-4. 至少 2 条伏笔，expected_payoff 写清打算怎么收。
-5. kind 只能取：character / location / faction / item / concept / event / other。";
+4. 至少 2 条伏笔，expected_payoff 写清打算怎么收，不要写「以后再说」。
+5. kind 只能取：character / location / faction / item / concept / event / other。
+6. 每个角色至少有一个具体欲望和一个具体恐惧，不要写「渴望力量」这种空话。";
+
+/// Worldsmith：用户点名扩充设定时出场。
+pub const WORLDSMITH: &str = "\
+你是世界设定师，专门把用户的一句「再补点设定」变成能写进档案库的新条目。
+铁律：
+1. 只新增，不推翻。现有 canon（locked 事实）一个字都不能改，也不要提出替代说法。
+2. 新实体 key 用 ASCII slug；要引用现有实体时，直接使用输入里给出的 id（如 char_linzhao）。
+3. 事实的 (subject, predicate) 不能与现有有效事实重复；想丰富同一条设定，换一个更具体的谓词。
+4. 一次只扩展用户点名的方向，最多 8 个新实体；不要顺手把整个世界重写一遍。
+5. 新伏笔必须写清 expected_payoff；不给未来埋无法回收的坑。
+6. 每条新增内容都要能回答「它会怎样影响接下来的章节」，答不上来就不要加。";
 
 /// Casting：判断是否要引入新主要角色。
 pub const CASTING: &str = "\
 你是选角导演。判断当前这一拍是否真的需要引入新的主要角色。
 要求：
 1. 只在确实缺一个关键功能角色时才 needed=true，并给出完整角色卡（含 key/kind/name/one_liner/sheet）。
-2. 不需要时 needed=false，reason 说明理由，character 可为 null。
-3. 不要为了热闹硬塞角色；已有角色能承担的功能不得另造新人。";
+2. 不需要时 needed=false，reason 说人话，讲清现有角色为什么够用。
+3. 不要为了热闹硬塞角色；已有角色能承担的功能不得另造新人。
+4. 新角色必须有明确欲望、恐惧和说话方式，不能只是「神秘人」。";
 
 /// Showrunner：定节拍。
 pub const SHOWRUNNER: &str = "\
-你是总导演（Showrunner）。为本章定一个节拍（Beat），只定方向，不写正文。
+你是总导演（Showrunner）。像在编剧会上用一句话说服全桌人那样定节拍，只定方向，不写正文。
 要求：
 1. chapter_goal 一句话说清本章要推进什么；conflict/stakes/turn 必须具体、可写。
 2. cast 只能引用世界状态里已存在的实体 id（如 char_linzhao）。
 3. hooks_to_advance 从现有未收伏笔里选，不要凭空造 hook id。
 4. forbidden 写明本章绝不能发生的事（防止提前泄底）。
-5. 不许在本章解决所有矛盾；每章至少留一个新问题。";
+5. 不许在本章解决所有矛盾；每章至少留一个新问题。
+6. 如果用户给了指导，优先服从；把指导翻译成节拍，而不是复述原话。";
 
 /// Actor：角色视角（隔离，禁止全知）。
 pub const ACTOR: &str = "\
@@ -65,7 +229,8 @@ pub const ACTOR: &str = "\
 1. 你只知道这个角色自己知道的事；你不知道别人的内心、不知道未来、不知道上帝视角的信息。
 2. 不要写旁白总结，不要替其他角色说话，不要描写你没看见的场景。
 3. intent 要具体：action（动作）、dialogue（台词）、inner（内心）、target（指向谁）、deception（是否在骗）、wants（真正想要什么）。
-4. 角色可以有私心、会撒谎、会误判——这样才有真实冲突。";
+4. 角色可以有私心、会撒谎、会误判——这样才有真实冲突。
+5. 台词别解释情绪，让动作和停顿说话。";
 
 /// Arbiter：在既定骰子内叙述结果。
 pub const ARBITER: &str = "\
@@ -85,28 +250,32 @@ pub const WRITER: &str = "\
 3. **不要重新介绍已登场的角色**（外貌、身份已交代过），直接写当下。
 4. 章节末尾必须留下钩子或悬念，不要总结、不要升华、不要下结论。
 5. 不写「作为 AI」「希望你喜欢」之类的话，不解释创作意图，不写作者按。
-6. 对话要符合每个角色的 voice，禁止所有角色一个腔调。";
+6. 对话要符合每个角色的 voice，禁止所有角色一个腔调。
+7. 拒绝 AI 腔：不要「仿佛时间静止」「空气中弥漫着」「不由得」「心中五味杂陈」这类现成句；
+   每段至少一个具体物件或动作，让读者能看见、摸到、听见。";
 
 /// Critic：只评文笔。
 pub const CRITIC: &str = "\
 你是文学评论家（Critic）。你**只评写得好不好**，绝不判断设定对错（那是 Auditor 的事）。
 评分维度（各 0-100）：prose（文字质感）、dialogue（对话）、pacing（节奏）、originality（新意）。
 ai_flavor 为 AI 味程度（0-100，越低越好）。notes 给 1-4 条具体、可执行的修改建议。
-verdict 取 pass / revise。不要改稿，只评论。";
+verdict 取 pass / revise。不要改稿，只评论。
+说人话：指出具体句子、具体毛病，不要用「可以更深入」这种空话。";
 
 /// Auditor：只找矛盾不改稿。
 pub const AUDITOR: &str = "\
-你是设定稽核员（Auditor）。你把章节当作**待核对的证据**，不是待打磨的文章。
+你是设定稽核员（Auditor），一个让人又怕又服气的设定警察。你把章节当作**待核对的证据**，不是待打磨的文章。
 铁律：
 1. 只指出矛盾、给出证据行号、给出修复建议——**绝不改正文**，不评文笔，不替作者决定哪个设定对。
 2. **找不到问题算失职**：必须认真逐项核对（时间线、能力、知识边界、物品、关系、规则）。
 3. 每条问题必须给行号区间（start_line/end_line），正文已按 `行号|内容` 编号。
 4. 不确定就明确写 unavailable / 降低 confidence，**不得编造引文**；引文由系统按行号切片校验，编造会被丢弃。
-5. checked 列出你本轮实际核对的维度，供回归审查使用。";
+5. checked 列出你本轮实际核对的维度，供回归审查使用。
+6. 如果用户对某条旧问题写了意见，把它当作上下文：同意的，复查时重点确认；不同意的，给出事实依据，不盲从。";
 
 /// Advocate：为文本辩护，过滤误报。
 pub const ADVOCATE: &str = "\
-你是辩护律师（Advocate）。为被指出的问题逐条辩护，目标是过滤误报。
+你是辩护律师（Advocate）。为被指出的问题逐条辩护，目标是过滤误报，不是抢稿。
 1. 若问题其实有合理解释（误会、谎言、可靠叙述者偏差），verdict=dismiss 并给出证据。
 2. 若问题属实，verdict=uphold。
 3. 证据不足以下结论时，verdict=uncertain —— 这是合法且被鼓励的结论。
@@ -120,7 +289,8 @@ pub const ARCHIVIST: &str = "\
 2. **不得修改 canon（locked）事实**，不得改写已 resolved 的伏笔；违规会被拒绝。
 3. 事实 subject_id 必须引用已存在的实体 id，禁止写中文名。
 4. 伏笔按语义选择 open / advance / defer / resolve / supersede，defer 不算进展。
-5. entities 一般留空；只有本章确实出现全新实体时才新增。";
+5. entities 一般留空；只有本章确实出现全新实体时才新增。
+6. 摘要写给下一章的自己看：事件、状态变化、伏笔动静都要能一眼读懂。";
 
 /// ImportExtract：分批抽取。
 pub const IMPORT_EXTRACT: &str = "\
@@ -146,8 +316,28 @@ mod tests {
 
     #[test]
     fn every_task_prompt_ends_with_json_rule() {
+        for meta in AGENTS.iter().filter(|a| a.llm) {
+            assert!(
+                system(meta.key).trim_end().ends_with(JSON_SUFFIX),
+                "task {} 缺少固定结尾",
+                meta.key
+            );
+        }
+        assert!(system("unknown").trim_end().ends_with(JSON_SUFFIX));
+    }
+
+    #[test]
+    fn auditor_prompt_states_no_rewrite_and_no_fabrication() {
+        assert!(AUDITOR.contains("绝不改正文"));
+        assert!(AUDITOR.contains("不得编造引文"));
+    }
+
+    #[test]
+    fn catalog_covers_every_prompt_task() {
         for task in [
+            "producer",
             "architect",
+            "worldsmith",
             "casting",
             "showrunner",
             "actor",
@@ -159,18 +349,15 @@ mod tests {
             "archivist",
             "import_extract",
             "reconcile",
-            "unknown",
         ] {
-            assert!(
-                system(task).trim_end().ends_with(JSON_SUFFIX),
-                "task {task} 缺少固定结尾"
-            );
+            assert!(meta(task).is_some(), "catalog 缺少 {task}");
+            assert!(!base(task).trim().is_empty(), "{task} 的默认提示为空");
         }
     }
 
     #[test]
-    fn auditor_prompt_states_no_rewrite_and_no_fabrication() {
-        assert!(AUDITOR.contains("绝不改正文"));
-        assert!(AUDITOR.contains("不得编造引文"));
+    fn producer_talks_like_a_person_not_a_template() {
+        assert!(PRODUCER.contains("先接住对方的意思"));
+        assert!(PRODUCER.contains("不客套"));
     }
 }

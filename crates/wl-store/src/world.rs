@@ -106,6 +106,7 @@ impl Db {
             "setting_changes",
             "snapshots",
             "issues",
+            "pm_messages",
             "agent_runs",
             "style_profiles",
             "import_jobs",

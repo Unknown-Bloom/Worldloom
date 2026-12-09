@@ -204,6 +204,7 @@ fn make_issue(id: &str, chapter: Option<&str>, status: IssueStatus) -> Issue {
         conflicting_fact_ids: vec!["fact_1".into()],
         explanation: "冲突".into(),
         suggested_fix: "改一处".into(),
+        user_note: String::new(),
         status,
         layer: AuditLayer::L2,
         created_at: "2026-12-06T00:00:00Z".into(),
@@ -457,6 +458,49 @@ fn issues_filter_by_status_chapter_and_update() {
         db.list_issues("w1", Some(IssueStatus::Open)).unwrap().len(),
         1
     );
+}
+
+#[test]
+fn user_note_survives_reaudit_of_same_code() {
+    let db = setup();
+    let mut first = make_issue("is_1", Some("ch_1"), IssueStatus::Open);
+    db.insert_issues(&[first.clone()]).unwrap();
+    db.update_issue_note("is_1", "这里其实是对的，墨雨在撒谎")
+        .unwrap();
+
+    // 重审同一章：旧问题被替换，新问题 code 相同，意见必须接上。
+    let mut second = make_issue("is_2", Some("ch_1"), IssueStatus::Open);
+    second.code = first.code.clone();
+    first.user_note = "这里其实是对的，墨雨在撒谎".into();
+    db.replace_issues_for_chapter("ch_1", &[second]).unwrap();
+
+    let issues = db.issues_for_chapter("ch_1").unwrap();
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].user_note, "这里其实是对的，墨雨在撒谎");
+}
+
+#[test]
+fn pm_messages_are_saved_in_order() {
+    let db = setup();
+    let msg = |id: &str, role: &str, at: &str| wl_store::PmMessage {
+        id: id.into(),
+        world_id: "w1".into(),
+        role: role.into(),
+        content: id.into(),
+        suggestions: json!([]),
+        created_at: at.into(),
+    };
+    db.insert_pm_message(&msg("m1", "user", "2026-12-06T00:00:01Z"))
+        .unwrap();
+    db.insert_pm_message(&msg("m2", "assistant", "2026-12-06T00:00:02Z"))
+        .unwrap();
+    let list = db.list_pm_messages("w1", 10).unwrap();
+    assert_eq!(
+        list.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+        vec!["m1", "m2"]
+    );
+    db.clear_pm_messages("w1").unwrap();
+    assert!(db.list_pm_messages("w1", 10).unwrap().is_empty());
 }
 
 #[test]

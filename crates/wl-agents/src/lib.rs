@@ -31,14 +31,14 @@ mod text_util;
 
 pub use agents::{
     actor, advocate, arbiter, architect, archivist, archivist_delta, auditor, casting, critic,
-    resolve_architect_ids, showrunner, writer,
+    producer, resolve_architect_ids, showrunner, worldsmith, writer,
 };
 pub use archivist::{
     delta_from_draft, parse_entity_kind, parse_fact_type, parse_origin, parse_status,
 };
 pub use audit::{audit, AuditRequest};
 pub use baseline::{build_baseline, build_baseline_scoped, resolve_seed_entities, world_scope};
-pub use ctx::{AgentCtx, AgentTrace};
+pub use ctx::{AgentCtx, AgentProfile, AgentProfiles, AgentTrace};
 pub use fixtures::mock_fixtures;
 pub use import::{batch_chapters, extract_batch, reconcile};
 pub use judge::{judge, GateInput};

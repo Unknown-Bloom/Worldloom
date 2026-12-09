@@ -50,6 +50,7 @@ async fn run_once(
             provider: &provider,
             model: "mock-writer",
             temperature: 0.3,
+            agents: Default::default(),
             sink: Arc::new(Quiet),
             cancel: Arc::new(AtomicBool::new(false)),
         },

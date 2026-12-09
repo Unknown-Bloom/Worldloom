@@ -4,7 +4,7 @@
 
 use serde_json::json;
 
-use wl_core::{ChapterSummary, Issue, WorldState};
+use wl_core::{ChapterSummary, Issue, IssueStatus, World, WorldState};
 
 use crate::ctx::AgentCtx;
 use crate::ids::{assign_entity_ids, ResolvedIds};
@@ -136,6 +136,159 @@ pub(crate) fn validate_architect_refs(out: &ArchitectOutput) -> Result<ResolvedI
 /// 统一从 Architect 输出解析引用（供引擎建实体时复用）。
 pub fn resolve_architect_ids(out: &ArchitectOutput) -> Result<ResolvedIds, AgentError> {
     validate_architect_refs(out)
+}
+
+/// Producer（产品经理）：控制台里唯一直接与用户对话的 Agent。
+///
+/// 输入刻意做成「人话简报」而不是完整世界 dump：PM 要的是方向感，
+/// 不是把每个事实都背下来；上下文越干净，回复越像人在说话。
+pub async fn producer(
+    ctx: &AgentCtx<'_>,
+    world: &World,
+    state: &WorldState,
+    issues: &[Issue],
+    history: &[(String, String)],
+    message: &str,
+) -> Result<ProducerOutput, AgentError> {
+    let mut brief = String::new();
+    brief.push_str(&format!(
+        "【作品】《{}》\n一句话设定：{}\n类型：{}｜基调：{}\n已写：{} 章｜实体：{} 个｜未收伏笔：{} 条\n",
+        world.title,
+        if world.premise.trim().is_empty() {
+            "（尚未填写）"
+        } else {
+            world.premise.trim()
+        },
+        if world.genre.trim().is_empty() {
+            "未定"
+        } else {
+            world.genre.trim()
+        },
+        if world.tone.trim().is_empty() {
+            "未定"
+        } else {
+            world.tone.trim()
+        },
+        state.last_applied_chapter,
+        state.entities.len(),
+        state
+            .hooks
+            .iter()
+            .filter(|h| !wl_core::HookStatus::is_terminal(h.status))
+            .count(),
+    ));
+    if !world.canon_rules.is_empty() {
+        brief.push_str("【世界铁律】\n");
+        for rule in world.canon_rules.iter().take(6) {
+            brief.push_str(&format!("- {rule}\n"));
+        }
+    }
+
+    brief.push_str("\n【主要角色】\n");
+    for e in state
+        .entities
+        .iter()
+        .filter(|e| e.kind == wl_core::EntityKind::Character)
+        .take(10)
+    {
+        brief.push_str(&format!("- {}（{}）：{}\n", e.name, e.id, e.one_liner));
+    }
+
+    let open_hooks: Vec<_> = state
+        .hooks
+        .iter()
+        .filter(|h| !wl_core::HookStatus::is_terminal(h.status))
+        .take(8)
+        .collect();
+    if !open_hooks.is_empty() {
+        brief.push_str("\n【未收伏笔】\n");
+        for h in open_hooks {
+            brief.push_str(&format!(
+                "- 《{}》（第{}章埋下）\n",
+                h.title, h.start_chapter
+            ));
+        }
+    }
+
+    let open_issues: Vec<&Issue> = issues
+        .iter()
+        .filter(|i| matches!(i.status, IssueStatus::Open | IssueStatus::HumanPending))
+        .take(10)
+        .collect();
+    if !open_issues.is_empty() {
+        brief.push_str("\n【待处理问题】\n");
+        for i in open_issues {
+            brief.push_str(&format!(
+                "- [{:?}] {}｜建议：{}\n",
+                i.severity, i.explanation, i.suggested_fix
+            ));
+            if !i.user_note.trim().is_empty() {
+                brief.push_str(&format!("  用户意见：{}\n", i.user_note.trim()));
+            }
+        }
+    }
+
+    let recent: Vec<&ChapterSummary> = state.summaries.iter().rev().take(3).collect();
+    if !recent.is_empty() {
+        brief.push_str("\n【最近三章】\n");
+        for s in recent.into_iter().rev() {
+            brief.push_str(&format!(
+                "- 第{}章《{}》：{}\n",
+                s.chapter,
+                s.title,
+                s.events.join("；")
+            ));
+        }
+    }
+
+    if !history.is_empty() {
+        brief.push_str("\n【最近对话】\n");
+        for (role, content) in history.iter().rev().take(10).rev() {
+            let who = if role == "user" { "用户" } else { "你" };
+            brief.push_str(&format!("{who}：{content}\n"));
+        }
+    }
+
+    let user =
+        format!("{brief}\n【用户这次说】\n{message}\n\n请以产品经理的身份回复，并给出下一步选项。");
+    ctx.json(
+        "producer",
+        &prompts::system("producer"),
+        &user,
+        schema::producer(),
+    )
+    .await
+}
+
+/// Worldsmith：按用户指定的方向扩充世界观，只返回新增内容。
+pub async fn worldsmith(
+    ctx: &AgentCtx<'_>,
+    world: &World,
+    state: &WorldState,
+    instruction: &str,
+) -> Result<WorldExtendOutput, AgentError> {
+    let mut user = format!(
+        "【作品】《{}》\n一句话设定：{}\n类型：{}｜基调：{}\n\n\
+         【现有世界】\n{}\n\n【用户想扩充的方向】\n{}\n\n\
+         只提交新增的实体、关系、事实与伏笔；不要重复已有条目，不要改现有 canon。",
+        world.title,
+        world.premise.trim(),
+        world.genre.trim(),
+        world.tone.trim(),
+        render_state(state),
+        instruction.trim()
+    );
+    if !world.canon_rules.is_empty() {
+        user.push_str("\n\n【世界铁律（不可改）】\n- ");
+        user.push_str(&world.canon_rules.join("\n- "));
+    }
+    ctx.json(
+        "worldsmith",
+        &prompts::system("worldsmith"),
+        &user,
+        schema::worldsmith(),
+    )
+    .await
 }
 
 /// Casting：是否需要新角色。
@@ -306,7 +459,13 @@ pub async fn auditor(
     } else {
         prior
             .iter()
-            .map(|i| format!("- code={} 说明={}", i.code, i.explanation))
+            .map(|i| {
+                let mut line = format!("- code={} 说明={}", i.code, i.explanation);
+                if !i.user_note.trim().is_empty() {
+                    line.push_str(&format!("；用户意见（必须回应）：{}", i.user_note.trim()));
+                }
+                line
+            })
             .collect::<Vec<_>>()
             .join("\n")
     };
@@ -332,10 +491,14 @@ pub async fn advocate(
     let issues_text = issues
         .iter()
         .map(|i| {
-            format!(
+            let mut line = format!(
                 "- code={} 类型={} claim={} 解释={}",
                 i.code, i.issue_type, i.explanation, i.suggested_fix
-            )
+            );
+            if !i.user_note.trim().is_empty() {
+                line.push_str(&format!("；用户意见：{}", i.user_note.trim()));
+            }
+            line
         })
         .collect::<Vec<_>>()
         .join("\n");

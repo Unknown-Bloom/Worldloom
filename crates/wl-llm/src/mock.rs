@@ -175,6 +175,7 @@ mod tests {
             response: ResponseFormat::JsonObject,
             task: Some(task.into()),
             seed: Some(0),
+            thinking: None,
         }
     }
 

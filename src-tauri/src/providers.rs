@@ -40,7 +40,8 @@ pub fn build(settings: &Settings) -> Result<Arc<dyn LlmProvider>, String> {
         RUN_TIMEOUT_SECS,
         RUN_CONNECT_SECS,
         RUN_RETRIES,
-        true,
+        // 生成任务不再全局关思考：每个 Agent 的强度由请求里的 `thinking` 决定。
+        false,
     )?))
 }
 

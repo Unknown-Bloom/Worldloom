@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
-  import type { Autonomy, ProviderKind, Settings } from '../lib/types';
+  import type { AgentMeta, Autonomy, ProviderKind, Settings, ThinkingEffort } from '../lib/types';
+  import { thinkingLabel } from '../lib/labels';
   import { invoke, isTauri, errorText } from '../lib/bridge';
   import { toast } from '../lib/toast.svelte';
   import TopBar from '../lib/components/TopBar.svelte';
@@ -26,7 +27,16 @@
     { value: 'auto', label: '全自动' }
   ] as const;
 
+  const thinkingOptions: { value: ThinkingEffort; label: string; hint: string }[] = [
+    { value: 'off', label: '关闭', hint: '最快最省' },
+    { value: 'low', label: '低', hint: '轻量推演' },
+    { value: 'medium', label: '中', hint: '日常推荐' },
+    { value: 'high', label: '高', hint: '复杂设定' },
+    { value: 'max', label: '极限', hint: '最慢最贵' }
+  ];
+
   let settings = $state<Settings | null>(null);
+  let catalog = $state<AgentMeta[]>([]);
   let snapshot = $state('');
   let loading = $state(true);
   let saving = $state(false);
@@ -71,13 +81,46 @@
 
   async function load(): Promise<void> {
     try {
-      settings = await invoke<Settings>('settings_get');
+      const [next, agents] = await Promise.all([
+        invoke<Settings>('settings_get'),
+        invoke<AgentMeta[]>('agent_catalog')
+      ]);
+      catalog = agents;
+      if (!next.agents) next.agents = {};
+      for (const agent of agents) {
+        if (!next.agents[agent.key]) {
+          next.agents[agent.key] = { thinking: agent.defaultThinking, systemPrompt: '' };
+        }
+      }
+      settings = next;
       snapshot = JSON.stringify(settings);
     } catch (error) {
       toast(`设置读取失败：${errorText(error)}`, 'error');
     } finally {
       loading = false;
     }
+  }
+
+  function agentSetting(key: string) {
+    return settings?.agents?.[key] ?? { thinking: '' as const, systemPrompt: '' };
+  }
+
+  function setThinking(key: string, value: ThinkingEffort): void {
+    if (!settings) return;
+    settings.agents[key] = { ...agentSetting(key), thinking: value };
+  }
+
+  function fillDefaultPrompt(agent: AgentMeta): void {
+    if (!settings) return;
+    settings.agents[agent.key] = {
+      ...agentSetting(agent.key),
+      systemPrompt: agent.defaultPrompt
+    };
+  }
+
+  function resetPrompt(agent: AgentMeta): void {
+    if (!settings) return;
+    settings.agents[agent.key] = { ...agentSetting(agent.key), systemPrompt: '' };
   }
 
   function pickProvider(value: ProviderKind): void {
@@ -403,6 +446,80 @@
             </button>
           {/each}
         </div>
+      </div>
+    </section>
+
+    <section class="block">
+      <div class="block-head">
+        <h2 class="section-title">Agent 调度</h2>
+        <span class="hint">每个 Agent 的思考强度与提示词</span>
+      </div>
+      <p class="agent-note">
+        思考强度只对支持思考的模型生效（DeepSeek V4、OpenAI o 系列等），普通模型会安静地忽略。
+        提示词留空表示使用内置默认；你的修改会在下一次调用这个 Agent 时生效。
+      </p>
+      <div class="agent-list">
+        {#each catalog as agent (agent.key)}
+          <details class="agent-item">
+            <summary class="agent-summary">
+              <span class="agent-id">
+                <span class="agent-name">{agent.name}</span>
+                <span class="agent-role-label">{agent.role}</span>
+              </span>
+              {#if agent.llm}
+                <span class="agent-think-chip">
+                  {thinkingLabel(agentSetting(agent.key).thinking || agent.defaultThinking)}
+                </span>
+              {:else}
+                <span class="agent-rust">纯 Rust · 不接模型</span>
+              {/if}
+            </summary>
+            {#if agent.llm}
+              <div class="agent-editor">
+                <div class="field">
+                  <span class="field-label">思考强度</span>
+                  <div class="think-grid">
+                    {#each thinkingOptions as option (option.value)}
+                      <button
+                        type="button"
+                        class="think-btn"
+                        class:chosen={agentSetting(agent.key).thinking === option.value}
+                        aria-pressed={agentSetting(agent.key).thinking === option.value}
+                        onclick={() => setThinking(agent.key, option.value)}
+                      >
+                        <span class="think-label">{option.label}</span>
+                        <span class="think-hint">{option.hint}</span>
+                      </button>
+                    {/each}
+                  </div>
+                </div>
+                <div class="field">
+                  <label for={`prompt-${agent.key}`}>系统提示词</label>
+                  <textarea
+                    id={`prompt-${agent.key}`}
+                    class="prompt-input"
+                    rows="6"
+                    spellcheck="false"
+                    placeholder={`留空使用内置默认：\n${agent.defaultPrompt}`}
+                    bind:value={settings.agents[agent.key].systemPrompt}
+                  ></textarea>
+                  <div class="prompt-actions">
+                    <button class="btn btn-ghost btn-sm" type="button" onclick={() => fillDefaultPrompt(agent)}>
+                      以默认提示词为底稿
+                    </button>
+                    <button class="btn btn-ghost btn-sm" type="button" onclick={() => resetPrompt(agent)}>
+                      恢复内置默认
+                    </button>
+                  </div>
+                  <details class="default-prompt">
+                    <summary>查看内置默认提示词</summary>
+                    <pre>{agent.defaultPrompt}</pre>
+                  </details>
+                </div>
+              </div>
+            {/if}
+          </details>
+        {/each}
       </div>
     </section>
 
@@ -777,6 +894,187 @@
     font-size: 9.5px;
     line-height: 1.6;
     color: var(--ink-3);
+  }
+
+  .agent-note {
+    margin: 0 0 12px;
+    font-size: 11.5px;
+    line-height: 1.8;
+    color: var(--ink-2);
+    padding: 9px 11px;
+    border-left: 2px solid rgba(166, 61, 47, 0.4);
+    background: rgba(166, 61, 47, 0.04);
+  }
+
+  .agent-list {
+    border-top: 1px solid var(--hairline);
+  }
+
+  .agent-item {
+    border-bottom: 1px solid var(--hairline);
+  }
+
+  .agent-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 2px;
+    cursor: pointer;
+    list-style: none;
+  }
+
+  .agent-summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .agent-summary::before {
+    content: '+';
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--ink-3);
+    width: 12px;
+    flex: none;
+  }
+
+  .agent-item[open] > .agent-summary::before {
+    content: '−';
+  }
+
+  .agent-id {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .agent-name {
+    font-family: var(--serif);
+    font-size: 14px;
+    letter-spacing: 0.04em;
+  }
+
+  .agent-role-label {
+    font-family: var(--sans);
+    font-size: 10px;
+    letter-spacing: 0.08em;
+    color: var(--ink-3);
+  }
+
+  .agent-think-chip {
+    flex: none;
+    font-family: var(--sans);
+    font-size: 9.5px;
+    letter-spacing: 0.06em;
+    color: var(--cinnabar);
+    border: 1px solid rgba(166, 61, 47, 0.32);
+    background: var(--cinnabar-soft);
+    border-radius: 2px;
+    padding: 1px 7px;
+  }
+
+  .agent-rust {
+    flex: none;
+    font-family: var(--sans);
+    font-size: 9.5px;
+    color: var(--ink-3);
+  }
+
+  .agent-editor {
+    padding: 4px 2px 16px 14px;
+  }
+
+  .think-grid {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 5px;
+  }
+
+  .think-btn {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 7px 5px;
+    border: 1px solid var(--hairline-strong);
+    border-radius: 2px;
+    background: transparent;
+    cursor: pointer;
+    text-align: center;
+    transition: all 0.18s var(--ease);
+  }
+
+  .think-btn.chosen {
+    border-color: rgba(166, 61, 47, 0.45);
+    background: var(--cinnabar-soft);
+  }
+
+  .think-label {
+    font-family: var(--sans);
+    font-size: 11.5px;
+    color: var(--ink);
+  }
+
+  .think-btn.chosen .think-label {
+    color: var(--cinnabar);
+  }
+
+  .think-hint {
+    font-family: var(--sans);
+    font-size: 8.5px;
+    color: var(--ink-3);
+    line-height: 1.3;
+  }
+
+  .prompt-input {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 9px 10px;
+    border: 1px solid var(--hairline-strong);
+    border-radius: 2px;
+    background: var(--paper-card);
+    color: var(--ink);
+    font-family: var(--mono);
+    font-size: 10.5px;
+    line-height: 1.7;
+    resize: vertical;
+  }
+
+  .prompt-input:focus {
+    outline: none;
+    border-color: rgba(166, 61, 47, 0.5);
+  }
+
+  .prompt-actions {
+    display: flex;
+    gap: 6px;
+    margin-top: 7px;
+    flex-wrap: wrap;
+  }
+
+  .default-prompt {
+    margin-top: 8px;
+  }
+
+  .default-prompt summary {
+    font-family: var(--sans);
+    font-size: 10px;
+    color: var(--ink-3);
+    cursor: pointer;
+  }
+
+  .default-prompt pre {
+    margin: 7px 0 0;
+    padding: 9px 10px;
+    max-height: 220px;
+    overflow: auto;
+    border: 1px solid var(--hairline);
+    background: rgba(27, 26, 23, 0.03);
+    font-family: var(--mono);
+    font-size: 10px;
+    line-height: 1.7;
+    color: var(--ink-2);
+    white-space: pre-wrap;
   }
 
   .data-row {

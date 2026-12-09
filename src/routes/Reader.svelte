@@ -177,7 +177,7 @@
       const result = await invoke<{ jobId: string }>('generate_start', {
         worldId,
         chapters: 1,
-        autonomy
+        autonomyMode: autonomy
       });
       resumeOpen = false;
       toast(`已开织新一章 · 任务 ${result.jobId.slice(-4)}`);

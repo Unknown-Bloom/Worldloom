@@ -3,7 +3,11 @@
 //! 密钥说明：v1 存 SQLite（应用私有目录）。Android Keystore 加密放在打包阶段，
 //! 已在 README 标注为待办，不在这里假装安全。
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
+use wl_agents::{AgentProfile, AgentProfiles};
+use wl_llm::ThinkingEffort;
 use wl_store::Db;
 
 const KEY: &str = "app.settings";
@@ -33,12 +37,36 @@ pub struct AuditConfig {
     pub hook_overdue_threshold: i32,
 }
 
+/// 单个 Agent 的用户配置。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentConfig {
+    /// `off` / `low` / `medium` / `high` / `max`。
+    #[serde(default)]
+    pub thinking: String,
+    /// 留空表示使用内置提示词；填写后整段接管。
+    #[serde(default)]
+    pub system_prompt: String,
+}
+
+impl Default for AgentConfig {
+    fn default() -> Self {
+        Self {
+            thinking: "medium".into(),
+            system_prompt: String::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
     pub provider: ProviderConfig,
     pub generation: GenerationConfig,
     pub audit: AuditConfig,
+    /// 按 task 键存放的 Agent 配置。用 map 而不是固定字段：以后加 Agent 不用改表结构。
+    #[serde(default)]
+    pub agents: BTreeMap<String, AgentConfig>,
 }
 
 impl Default for Settings {
@@ -60,8 +88,25 @@ impl Default for Settings {
                 bias: "fluent".into(),
                 hook_overdue_threshold: 8,
             },
+            agents: default_agents(),
         }
     }
+}
+
+/// 以 Agent 目录为准生成默认配置：新增 Agent 会自动出现在设置页。
+fn default_agents() -> BTreeMap<String, AgentConfig> {
+    wl_agents::prompts::AGENTS
+        .iter()
+        .map(|meta| {
+            (
+                meta.key.to_string(),
+                AgentConfig {
+                    thinking: meta.default_thinking.to_string(),
+                    system_prompt: String::new(),
+                },
+            )
+        })
+        .collect()
 }
 
 impl Settings {
@@ -85,6 +130,21 @@ impl Settings {
     /// 旧配置里的 `deepseek-chat` 会被服务端拒绝；库里的设置不动，读出来就顺手改掉，
     /// 免得用户升级后被一个「查无此模型」卡住。
     fn normalize(&mut self) {
+        // 补全新版本新增的 Agent，并把写坏的思考强度拉回默认值。
+        for meta in wl_agents::prompts::AGENTS {
+            let entry = self
+                .agents
+                .entry(meta.key.to_string())
+                .or_insert_with(|| AgentConfig {
+                    thinking: meta.default_thinking.to_string(),
+                    system_prompt: String::new(),
+                });
+            if ThinkingEffort::parse(&entry.thinking).is_none() {
+                entry.thinking = meta.default_thinking.to_string();
+            }
+        }
+        // 已知 key 之外的条目保留（向前兼容用户手写的 task），不在这里清理。
+
         if self.provider.provider != "deepseek" {
             return;
         }
@@ -99,5 +159,21 @@ impl Settings {
         ) {
             self.provider.model = "deepseek-flash".into();
         }
+    }
+
+    /// 转成 Agent 层需要的配置表。
+    pub fn profiles(&self) -> AgentProfiles {
+        self.agents
+            .iter()
+            .map(|(key, cfg)| {
+                (
+                    key.clone(),
+                    AgentProfile {
+                        thinking: cfg.thinking.clone(),
+                        system_prompt: cfg.system_prompt.clone(),
+                    },
+                )
+            })
+            .collect()
     }
 }

@@ -288,6 +288,7 @@ pub struct IssueView {
     pub conflicting_fact_ids: Vec<String>,
     pub explanation: String,
     pub suggested_fix: String,
+    pub user_note: String,
     pub code: String,
     pub status: String,
     pub created_at: String,
@@ -332,6 +333,7 @@ impl IssueView {
             conflicting_fact_ids: i.conflicting_fact_ids.clone(),
             explanation: i.explanation.clone(),
             suggested_fix: i.suggested_fix.clone(),
+            user_note: i.user_note.clone(),
             code: i.code.clone(),
             status: match i.status {
                 IssueStatus::Open => "open",

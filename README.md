@@ -74,11 +74,16 @@ Svelte 5    移动端界面（纸墨风格）
 [`docs/ENGINE_SPEC.md`](docs/ENGINE_SPEC.md)、[`docs/OWNERSHIP.md`](docs/OWNERSHIP.md)。
 实现阶段对计划的偏离（为什么这么做）记在 [`docs/DECISIONS.md`](docs/DECISIONS.md)。
 
-## 十一个 Agent
+## 十三个 Agent
+
+控制台不是参数面板，而是一个**产品经理 Agent**：你告诉它「想先补设定」或「续写两章」，
+它把选择拆成可点的下一步，执行仍然由你按下按钮才发生。
 
 | Agent | 职责 |
 |---|---|
+| Producer | 产品经理：在控制台与你对话，安排下一步 |
 | Architect | 从设定种子生成世界骨架 |
+| Worldsmith | 按你指定的方向扩充世界观（不推进正文） |
 | Casting | 铸造角色：欲望、恐惧、说话方式 |
 | Showrunner | 定这一章的节拍与张力 |
 | Actor | 各角色独立决策，意图可能互相冲突 |
@@ -129,6 +134,10 @@ CI 见 [`.github/workflows/android.yml`](.github/workflows/android.yml)。
 
 设置页三选一：**Mock**（离线演示）、**Ollama**（本地）、**OpenAI 兼容**（任意网关）。
 只依赖 `/chat/completions`，换供应商不改代码。
+
+设置里还可以逐个 Agent 调整**思考强度**（关闭 / 低 / 中 / 高 / 极限）并**覆盖系统提示词**。
+思考强度按模型能力发送：DeepSeek V4 用 `thinking` + `reasoning_effort`，OpenAI o / gpt-5
+用 `reasoning_effort`，不支持的模型会安静地忽略。
 
 ## 你的稿子怎么办
 

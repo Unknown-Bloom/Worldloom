@@ -1,7 +1,14 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
-  import type { Hook, Issue, Settings, StyleMetrics, WorldDetail } from '../lib/types';
-  import { invoke, errorText } from '../lib/bridge';
+  import type {
+    Hook,
+    Issue,
+    JobProgressPayload,
+    Settings,
+    StyleMetrics,
+    WorldDetail
+  } from '../lib/types';
+  import { invoke, listen, errorText, type UnlistenFn } from '../lib/bridge';
   import { rememberWorld } from '../lib/session.svelte';
   import { toast } from '../lib/toast.svelte';
   import { fmtNum } from '../lib/labels';
@@ -30,7 +37,9 @@
   let scanning = $state(false);
   let reportReady = $state(false);
   let hookThreshold = $state(8);
-  let scanTimer: ReturnType<typeof setTimeout> | null = null;
+  let scanStage = $state('');
+  let auditJobId = '';
+  const unlisteners: UnlistenFn[] = [];
 
   const openIssues = $derived(issues.filter((i) => i.status === 'open' || i.status === 'human_pending'));
   const counts = $derived({
@@ -60,11 +69,40 @@
   onMount(() => {
     rememberWorld(worldId);
     void load();
+    void bindJobEvents();
   });
 
   onDestroy(() => {
-    if (scanTimer) clearTimeout(scanTimer);
+    unlisteners.forEach((off) => off());
   });
+
+  async function bindJobEvents(): Promise<void> {
+    unlisteners.push(
+      await listen<JobProgressPayload>('job://progress', (payload) => {
+        if (!auditJobId || payload.jobId !== auditJobId) return;
+        scanStage = payload.message;
+      })
+    );
+    // 全量体检可能几十秒。以前用 1.8 秒的假定时器把报告“显示出来”，
+    // 章数一多就会把旧问题当成新报告。现在只认后端真正完成。
+    unlisteners.push(
+      await listen<{ jobId: string }>('job://done', (payload) => {
+        if (!auditJobId || payload.jobId !== auditJobId) return;
+        auditJobId = '';
+        scanning = false;
+        reportReady = true;
+        void load();
+      })
+    );
+    unlisteners.push(
+      await listen<{ jobId: string; message: string }>('job://error', (payload) => {
+        if (!auditJobId || payload.jobId !== auditJobId) return;
+        auditJobId = '';
+        scanning = false;
+        toast(`体检失败：${payload.message}`, 'error');
+      })
+    );
+  }
 
   async function load(): Promise<void> {
     loading = true;
@@ -90,17 +128,31 @@
 
   async function act(issue: Issue, action: 'dismiss' | 'resolve' | 'rewrite'): Promise<void> {
     try {
-      const updated = await invoke<Issue>('issue_update', { id: issue.id, action });
-      issues = issues.map((item) => (item.id === updated.id ? updated : item));
-      const message =
-        action === 'dismiss'
-          ? '已忽略，记录仍保留在案'
-          : action === 'resolve'
-            ? '已标记为修复'
-            : '已交给 Writer 重写，本章将重新对齐';
-      toast(message);
+      if (action === 'rewrite') {
+        toast('已交给 Writer 按你的意见重写这一章，可能需要一会儿');
+        const report = await invoke<{ saved: boolean; blockers: number; message: string }>(
+          'issue_rewrite',
+          { id: issue.id }
+        );
+        toast(report.message, report.saved ? 'ink' : 'error');
+      } else {
+        const updated = await invoke<Issue>('issue_update', { id: issue.id, action });
+        issues = issues.map((item) => (item.id === updated.id ? updated : item));
+        toast(action === 'dismiss' ? '已忽略，记录仍保留在案' : '已标记为修复');
+      }
+      issues = await invoke<Issue[]>('issues_list', { worldId });
     } catch (error) {
       toast(`操作失败：${errorText(error)}`, 'error');
+    }
+  }
+
+  async function comment(issue: Issue, note: string): Promise<void> {
+    try {
+      const updated = await invoke<Issue>('issue_comment', { id: issue.id, note });
+      issues = issues.map((item) => (item.id === updated.id ? updated : item));
+      toast(note ? '意见已记下 · 后续稽核与产品经理都会参考' : '意见已清除');
+    } catch (error) {
+      toast(`意见保存失败：${errorText(error)}`, 'error');
     }
   }
 
@@ -112,13 +164,10 @@
   async function runAudit(): Promise<void> {
     scanning = true;
     reportReady = false;
-    if (scanTimer) clearTimeout(scanTimer);
+    scanStage = '正在准备全量体检';
     try {
-      await invoke<{ jobId: string }>('audit_run', { worldId, scope: 'full' });
-      scanTimer = setTimeout(() => {
-        scanning = false;
-        reportReady = true;
-      }, 1800);
+      const result = await invoke<{ jobId: string }>('audit_run', { worldId, scope: 'full' });
+      auditJobId = result.jobId;
     } catch (error) {
       scanning = false;
       toast(`体检未能开始：${errorText(error)}`, 'error');
@@ -168,7 +217,7 @@
             </button>
           {/each}
         </div>
-        <p class="filter-note">审计只报事实、不给指令；最终由你拍板。</p>
+        <p class="filter-note">审计只报事实、不给指令；最终由你拍板。不同意就写在「我的意见」里，它会被带进重写与稽核。</p>
       </div>
 
       {#if filtered.length === 0}
@@ -180,7 +229,11 @@
         <ul class="issue-list">
           {#each filtered as issue (issue.id)}
             <li>
-              <IssueCard {issue} onaction={(action) => act(issue, action)} />
+              <IssueCard
+                {issue}
+                onaction={(action) => act(issue, action)}
+                oncomment={(note) => comment(issue, note)}
+              />
             </li>
           {/each}
         </ul>
@@ -189,7 +242,7 @@
       <div class="scanning" role="status">
         <div class="scan-ring" aria-hidden="true"></div>
         <p class="scan-title">全量体检进行中</p>
-        <p class="scan-sub">L0 Lint → L1 结构 → L2 语义 → 门裁定，5 章一组滑窗交叉检查</p>
+        <p class="scan-sub">{scanStage || 'L0 Lint → L1 结构 → L2 语义 → 门裁定'} · 逐章交叉检查</p>
         <div class="weaving wide" aria-hidden="true"></div>
         <button class="btn btn-sm scan-cancel" type="button" onclick={() => (scanning = false)}>
           先看清单

@@ -23,6 +23,23 @@ export type Autonomy = 'confirm' | 'semi' | 'auto';
 
 export type ProviderKind = 'deepseek' | 'openai' | 'ollama' | 'mock';
 
+/** 思考强度。仅对支持思考的模型生效；其它模型会忽略。 */
+export type ThinkingEffort = 'off' | 'low' | 'medium' | 'high' | 'max';
+
+export interface AgentSetting {
+  thinking: ThinkingEffort | '';
+  systemPrompt: string;
+}
+
+export interface AgentMeta {
+  key: string;
+  name: string;
+  role: string;
+  llm: boolean;
+  defaultThinking: ThinkingEffort;
+  defaultPrompt: string;
+}
+
 export type SheetValue = string | string[] | number;
 
 export interface World {
@@ -162,6 +179,8 @@ export interface Issue {
   conflictingFactIds: string[];
   explanation: string;
   suggestedFix: string;
+  /** 用户对这条问题的意见；空串表示没写过。 */
+  userNote?: string;
   code: string;
   status: IssueStatus;
   createdAt: string;
@@ -205,6 +224,36 @@ export interface Settings {
   provider: ProviderConfig;
   generation: GenerationConfig;
   audit: AuditConfig;
+  /** 按 Agent key 存放的思考强度与自定义提示词。 */
+  agents: Record<string, AgentSetting>;
+}
+
+export type ProducerActionKind =
+  | 'write'
+  | 'expand_world'
+  | 'review_issues'
+  | 'tune_style'
+  | 'freeform';
+
+export interface ProducerSuggestion {
+  kind: ProducerActionKind | string;
+  label: string;
+  detail: string;
+  params?: {
+    chapters?: number;
+    guidance?: string;
+    instruction?: string;
+    focus?: string;
+  };
+}
+
+export interface PmMessage {
+  id: string;
+  worldId: string;
+  role: 'user' | 'assistant';
+  content: string;
+  suggestions: ProducerSuggestion[];
+  createdAt: string;
 }
 
 export interface ImportChapter {

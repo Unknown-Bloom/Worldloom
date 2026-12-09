@@ -133,6 +133,7 @@ pub async fn import_run(
     let db = state.db.clone();
     let jobs = state.jobs.clone();
     let model = settings.provider.model.clone();
+    let agents = settings.profiles();
     let budget = 0.0;
     let job = job_id.clone();
 
@@ -146,6 +147,7 @@ pub async fn import_run(
             provider: provider.as_ref(),
             model: &model,
             temperature: 0.3,
+            agents,
             sink,
             cancel,
         };

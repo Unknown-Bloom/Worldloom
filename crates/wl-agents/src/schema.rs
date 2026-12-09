@@ -25,7 +25,9 @@ fn evidence_ref() -> Value {
 /// 按 task 取 schema。
 pub fn for_task(task: &str) -> Value {
     match task {
+        "producer" => producer(),
         "architect" => architect(),
+        "worldsmith" => worldsmith(),
         "casting" => casting(),
         "showrunner" => showrunner(),
         "actor" => actor(),
@@ -39,6 +41,100 @@ pub fn for_task(task: &str) -> Value {
         "reconcile" => reconcile(),
         _ => json!({"type": "object"}),
     }
+}
+
+/// 关系种子 schema（Architect / Worldsmith 共用）。
+fn relation_seed() -> Value {
+    json!({
+        "type": "object",
+        "required": ["src", "dst", "kind"],
+        "properties": {
+            "src": {"type": "string"},
+            "dst": {"type": "string"},
+            "kind": {"type": "string"},
+            "label": {"type": "string"},
+            "strength": {"type": "number", "minimum": 0, "maximum": 1}
+        }
+    })
+}
+
+/// 事实种子 schema（Architect / Worldsmith 共用）。
+fn fact_seed() -> Value {
+    json!({
+        "type": "object",
+        "required": ["subject", "predicate", "object"],
+        "properties": {
+            "subject": {"type": "string"},
+            "predicate": {"type": "string"},
+            "object": {"type": "string"},
+            "fact_type": {"type": "string"},
+            "locked": {"type": "boolean"}
+        }
+    })
+}
+
+/// 伏笔种子 schema（Architect / Worldsmith 共用）。
+fn hook_seed() -> Value {
+    json!({
+        "type": "object",
+        "required": ["title"],
+        "properties": {
+            "title": {"type": "string"},
+            "kind": {"type": "string"},
+            "expected_payoff": {"type": "string"}
+        }
+    })
+}
+
+/// Producer：控制台对话。
+pub fn producer() -> Value {
+    json!({
+        "type": "object",
+        "required": ["reply", "suggestions"],
+        "properties": {
+            "reply": {"type": "string"},
+            "suggestions": {
+                "type": "array",
+                "maxItems": 4,
+                "items": {
+                    "type": "object",
+                    "required": ["kind", "label", "detail"],
+                    "properties": {
+                        "kind": {
+                            "type": "string",
+                            "enum": ["write", "expand_world", "review_issues", "tune_style", "freeform"]
+                        },
+                        "label": {"type": "string"},
+                        "detail": {"type": "string"},
+                        "params": {
+                            "type": "object",
+                            "properties": {
+                                "chapters": {"type": "integer", "minimum": 1, "maximum": 5},
+                                "guidance": {"type": "string"},
+                                "instruction": {"type": "string"},
+                                "focus": {"type": "string"}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    })
+}
+
+/// Worldsmith：按用户方向扩充设定。
+pub fn worldsmith() -> Value {
+    json!({
+        "type": "object",
+        "required": ["summary", "entities", "facts"],
+        "properties": {
+            "summary": {"type": "string"},
+            "entities": {"type": "array", "items": entity_seed(), "maxItems": 8},
+            "relations": {"type": "array", "items": relation_seed()},
+            "facts": {"type": "array", "items": fact_seed()},
+            "hooks": {"type": "array", "items": hook_seed()}
+        }
+    })
 }
 
 /// 实体种子 schema（archivist 的实体补丁另算）。
@@ -66,46 +162,9 @@ pub fn architect() -> Value {
             "world_title": {"type": "string"},
             "logline": {"type": "string"},
             "entities": {"type": "array", "items": entity_seed(), "minItems": 1},
-            "relations": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "required": ["src", "dst", "kind"],
-                    "properties": {
-                        "src": {"type": "string"},
-                        "dst": {"type": "string"},
-                        "kind": {"type": "string"},
-                        "label": {"type": "string"},
-                        "strength": {"type": "number", "minimum": 0, "maximum": 1}
-                    }
-                }
-            },
-            "facts": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "required": ["subject", "predicate", "object"],
-                    "properties": {
-                        "subject": {"type": "string"},
-                        "predicate": {"type": "string"},
-                        "object": {"type": "string"},
-                        "fact_type": {"type": "string"},
-                        "locked": {"type": "boolean"}
-                    }
-                }
-            },
-            "hooks": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "required": ["title"],
-                    "properties": {
-                        "title": {"type": "string"},
-                        "kind": {"type": "string"},
-                        "expected_payoff": {"type": "string"}
-                    }
-                }
-            }
+            "relations": {"type": "array", "items": relation_seed()},
+            "facts": {"type": "array", "items": fact_seed()},
+            "hooks": {"type": "array", "items": hook_seed()}
         }
     })
 }
@@ -523,7 +582,9 @@ mod tests {
     #[test]
     fn all_schemas_are_objects() {
         for task in [
+            "producer",
             "architect",
+            "worldsmith",
             "casting",
             "showrunner",
             "actor",

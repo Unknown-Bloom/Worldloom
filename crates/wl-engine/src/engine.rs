@@ -28,6 +28,8 @@ pub enum EngineError {
     Agent(#[from] wl_agents::AgentError),
     #[error("世界不存在：{0}")]
     WorldNotFound(String),
+    #[error("对象不存在：{0}")]
+    NotFound(String),
     #[error("已取消")]
     Cancelled,
 }
@@ -64,6 +66,8 @@ pub struct EngineDeps<'a> {
     pub provider: &'a dyn LlmProvider,
     pub model: &'a str,
     pub temperature: f32,
+    /// 每个 Agent 的思考强度与自定义提示词；空表即全部用内置默认。
+    pub agents: wl_agents::AgentProfiles,
     pub sink: Arc<dyn EventSink>,
     pub cancel: Arc<AtomicBool>,
 }
@@ -79,7 +83,7 @@ struct Ticker<'a, 'b> {
 
 impl<'a, 'b> Ticker<'a, 'b> {
     fn new(deps: &'a EngineDeps<'b>, world_id: String) -> Self {
-        let mut ctx = AgentCtx::new(deps.provider, deps.model);
+        let mut ctx = AgentCtx::new(deps.provider, deps.model).with_profiles(deps.agents.clone());
         ctx.temperature = deps.temperature;
         Self {
             deps,

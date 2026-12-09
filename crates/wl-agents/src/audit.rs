@@ -129,6 +129,7 @@ fn l0_issues(req: &AuditRequest<'_>) -> Vec<Issue> {
                 conflicting_fact_ids: Vec::new(),
                 explanation: v.detail.clone(),
                 suggested_fix: String::new(),
+                user_note: String::new(),
                 status: IssueStatus::Open,
                 layer: AuditLayer::L0,
                 created_at: now(),
@@ -329,6 +330,7 @@ fn l1_issue(
         conflicting_fact_ids: Vec::new(),
         explanation,
         suggested_fix: String::new(),
+        user_note: String::new(),
         status: IssueStatus::Open,
         layer: AuditLayer::L1,
         created_at: now(),
@@ -363,6 +365,7 @@ fn regression_issues(
                 prior.code
             ),
             suggested_fix: "在 Auditor 的 checked 里加入该维度，或明确标注 unavailable".into(),
+            user_note: prior.user_note.clone(),
             status: IssueStatus::HumanPending,
             layer: AuditLayer::L2,
             created_at: now(),

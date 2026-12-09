@@ -59,6 +59,52 @@ pub struct Capabilities {
     pub max_context: usize,
 }
 
+/// 思考强度。不同 Provider 的支持粒度不同：
+/// - DeepSeek：`off` 关闭思考，其余映射到 `reasoning_effort`（low/medium 官方会归一为 high）；
+/// - OpenAI o 系列 / gpt-5：透传 `reasoning_effort`，不支持真正关闭；
+/// - 其它 OpenAI 兼容网关：模型不认识该字段，直接忽略，不会因此报错。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ThinkingEffort {
+    /// 显式关闭思考（DeepSeek 支持；其它模型忽略）。
+    Off,
+    Low,
+    Medium,
+    #[default]
+    High,
+    Max,
+}
+
+impl ThinkingEffort {
+    /// 解析设置里的字符串；空串或未知值视为「未配置」。
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "off" | "disabled" | "none" => Some(Self::Off),
+            "low" => Some(Self::Low),
+            "medium" | "mid" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            "max" | "xhigh" => Some(Self::Max),
+            _ => None,
+        }
+    }
+
+    /// 作为 `reasoning_effort` 发出时的值。`max` 只有 DeepSeek 认，其余模型退到 high。
+    pub fn as_reasoning_effort(self, supports_max: bool) -> &'static str {
+        match self {
+            Self::Off | Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Max => {
+                if supports_max {
+                    "max"
+                } else {
+                    "high"
+                }
+            }
+        }
+    }
+}
+
 /// 期望的响应格式。
 #[derive(Debug, Clone, PartialEq)]
 pub enum ResponseFormat {
@@ -96,6 +142,8 @@ pub struct CompletionRequest {
     pub task: Option<String>,
     /// 随机种子，便于复现。
     pub seed: Option<u64>,
+    /// 本次调用希望的思考强度；`None` 表示沿用 Provider 默认行为。
+    pub thinking: Option<ThinkingEffort>,
 }
 
 /// token 用量。

@@ -103,6 +103,8 @@ export function clamp(n: number, min: number, max: number): number {
  * 界面统一按同一张表渲染，避免同一个角色出现两种写法。
  */
 const AGENT_NAMES: Record<string, string> = {
+  producer: 'Producer',
+  worldsmith: 'Worldsmith',
   architect: 'Architect',
   casting: 'Casting',
   showrunner: 'Showrunner',
@@ -113,9 +115,28 @@ const AGENT_NAMES: Record<string, string> = {
   auditor: 'Auditor',
   advocate: 'Advocate',
   archivist: 'Archivist',
+  judge: 'Judge',
   reconcile: 'Reconcile',
   import: 'Import'
 };
+
+/** 思考强度 → 界面文案。 */
+export function thinkingLabel(value: string): string {
+  switch (value) {
+    case 'off':
+      return '关闭';
+    case 'low':
+      return '低';
+    case 'medium':
+      return '中';
+    case 'high':
+      return '高';
+    case 'max':
+      return '极限';
+    default:
+      return '默认';
+  }
+}
 
 export function agentName(key: string): string {
   const k = key.trim();

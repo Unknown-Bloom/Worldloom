@@ -250,10 +250,7 @@ impl OpenAiProvider {
         if let Some(seed) = req.seed {
             obj.insert("seed".into(), serde_json::json!(seed));
         }
-        // DeepSeek V4 起默认开启思考模式；显式关闭时一次「回两个字」才是真的两个字。
-        if self.config.disable_thinking {
-            obj.insert("thinking".into(), serde_json::json!({"type": "disabled"}));
-        }
+        self.apply_thinking(obj, model, req.thinking);
         match &req.response {
             ResponseFormat::Text => {}
             ResponseFormat::JsonObject => {
@@ -281,6 +278,59 @@ impl OpenAiProvider {
             }
         }
         body
+    }
+
+    /// 写入思考相关参数。
+    ///
+    /// 参数是**按模型**发的，不是按供应商名字：
+    /// - DeepSeek（V4 起默认开思考）认 `thinking.type` 与 `reasoning_effort`；
+    /// - OpenAI o 系列 / gpt-5 只认 `reasoning_effort`，且没有真正的「关闭」；
+    /// - 普通模型/网关不认识这些字段，发了可能直接 400，所以宁可不发。
+    fn apply_thinking(
+        &self,
+        body: &mut serde_json::Map<String, serde_json::Value>,
+        model: &str,
+        effort: Option<crate::types::ThinkingEffort>,
+    ) {
+        let lower_model = model.to_ascii_lowercase();
+        let deepseek = self.config.base_url.contains("deepseek")
+            || self
+                .config
+                .default_model
+                .to_ascii_lowercase()
+                .contains("deepseek")
+            || lower_model.contains("deepseek");
+
+        match effort {
+            Some(crate::types::ThinkingEffort::Off) => {
+                if deepseek {
+                    body.insert("thinking".into(), serde_json::json!({"type": "disabled"}));
+                } else if lower_model.starts_with("gpt-5") {
+                    // gpt-5 支持 minimal；o1/o3/o4 没有关闭档，乱传会 400，选择不发。
+                    body.insert("reasoning_effort".into(), serde_json::json!("minimal"));
+                }
+            }
+            Some(effort) => {
+                if deepseek {
+                    body.insert("thinking".into(), serde_json::json!({"type": "enabled"}));
+                    body.insert(
+                        "reasoning_effort".into(),
+                        serde_json::json!(effort.as_reasoning_effort(true)),
+                    );
+                } else if is_reasoning_model(&lower_model) {
+                    body.insert(
+                        "reasoning_effort".into(),
+                        serde_json::json!(effort.as_reasoning_effort(false)),
+                    );
+                }
+            }
+            None => {
+                // 连接测试等场景由配置层强制关闭；其余不主动替用户作决定。
+                if self.config.disable_thinking {
+                    body.insert("thinking".into(), serde_json::json!({"type": "disabled"}));
+                }
+            }
+        }
     }
 
     /// 指数退避 + 确定性抖动（同一 retry 序号抖动固定，便于复现）。
@@ -518,6 +568,13 @@ fn parse_completion(
     })
 }
 
+/// OpenAI 推理模型（o1/o3/o4、gpt-5 系列）才接受 `reasoning_effort`。
+fn is_reasoning_model(lower_model: &str) -> bool {
+    ["o1", "o3", "o4", "gpt-5"]
+        .iter()
+        .any(|prefix| lower_model.starts_with(prefix))
+}
+
 fn token_field(value: &serde_json::Value, pointer: &str) -> u32 {
     value
         .pointer(pointer)
@@ -628,6 +685,7 @@ mod tests {
             response: ResponseFormat::Text,
             task: Some("actor".into()),
             seed: Some(1),
+            thinking: None,
         }
     }
 
@@ -735,6 +793,39 @@ mod tests {
         );
         let body = p.build_body(&req(), "m");
         assert_eq!(body["thinking"]["type"], "disabled");
+    }
+
+    #[test]
+    fn request_thinking_overrides_provider_default() {
+        let p = OpenAiProvider::new(
+            OpenAiConfig::new("https://api.deepseek.com", "k", "deepseek-v4-pro")
+                .without_thinking(),
+        );
+        let mut request = req();
+        request.thinking = Some(crate::types::ThinkingEffort::Max);
+        let body = p.build_body(&request, "deepseek-v4-pro");
+        assert_eq!(body["thinking"]["type"], "enabled");
+        assert_eq!(body["reasoning_effort"], "max");
+
+        request.thinking = Some(crate::types::ThinkingEffort::Off);
+        let body = p.build_body(&request, "deepseek-v4-pro");
+        assert_eq!(body["thinking"]["type"], "disabled");
+        assert!(body.get("reasoning_effort").is_none());
+    }
+
+    #[test]
+    fn reasoning_effort_only_sent_to_reasoning_models() {
+        let p = OpenAiProvider::new(OpenAiConfig::new("https://api.x.com/v1", "k", "gpt-4.1"));
+        let mut request = req();
+        request.thinking = Some(crate::types::ThinkingEffort::High);
+        let body = p.build_body(&request, "gpt-4.1");
+        assert!(
+            body.get("reasoning_effort").is_none(),
+            "普通模型不该收到思考参数"
+        );
+
+        let body = p.build_body(&request, "gpt-5-mini");
+        assert_eq!(body["reasoning_effort"], "high");
     }
 
     #[tokio::test]

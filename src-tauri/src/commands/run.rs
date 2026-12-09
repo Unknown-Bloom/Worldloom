@@ -47,6 +47,7 @@ pub async fn generate_start(
             .as_deref()
             .unwrap_or(&settings.generation.autonomy),
     );
+    let agents = settings.profiles();
     let job = job_id.clone();
     let premise = world.premise.clone();
 
@@ -60,6 +61,7 @@ pub async fn generate_start(
             provider: provider.as_ref(),
             model: &model,
             temperature,
+            agents,
             sink,
             cancel,
         };
@@ -96,28 +98,44 @@ pub async fn audit_run(
     state: State<'_, AppState>,
     world_id: String,
     chapter_id: Option<String>,
+    scope: Option<String>,
 ) -> Result<Value, AppError> {
     let settings = Settings::load(&state.db)?;
     let provider = crate::providers::build(&settings).map_err(AppError::bad_request)?;
     let state_data = state.db.load_state(&world_id)?;
+    let metas = state.db.list_chapter_metas(&world_id)?;
 
-    let chapter = match chapter_id {
-        Some(id) => state.db.get_chapter(&id)?,
-        None => {
-            let metas = state.db.list_chapter_metas(&world_id)?;
-            let last = metas.iter().max_by_key(|c| c.idx);
-            match last {
-                Some(m) => state.db.get_chapter(&m.id)?,
-                None => None,
+    // 三种入口：
+    // - 指定 chapter_id：只查那一章；
+    // - scope = full：全书逐章过一遍（界面上的「全量体检」）；
+    // - 都不给：默认最后一章。
+    let chapters: Vec<wl_core::Chapter> = if let Some(id) = chapter_id {
+        let ch = state.db.get_chapter(&id)?;
+        ch.into_iter().collect()
+    } else if scope.as_deref() == Some("full") {
+        let mut out = Vec::new();
+        for meta in &metas {
+            if let Some(ch) = state.db.get_chapter(&meta.id)? {
+                out.push(ch);
             }
         }
+        out
+    } else {
+        match metas.iter().max_by_key(|c| c.idx) {
+            Some(last) => state.db.get_chapter(&last.id)?.into_iter().collect(),
+            None => Vec::new(),
+        }
+    };
+    let chapter_total = chapters.len();
+    if chapter_total == 0 {
+        return Err(AppError::not_found("章节"));
     }
-    .ok_or_else(|| AppError::not_found("章节"))?;
 
     let (job_id, _cancel) = state.jobs.create("audit", &world_id);
     let db = state.db.clone();
     let jobs = state.jobs.clone();
     let model = settings.provider.model.clone();
+    let agents = settings.profiles();
     let job = job_id.clone();
     let target_words = settings.generation.chapter_words as usize;
 
@@ -129,74 +147,134 @@ pub async fn audit_run(
         use wl_engine::EventSink;
         sink.emit(wl_engine::EngineEvent::Progress {
             stage: "audit".into(),
-            progress: 0.1,
-            message: "开始稽核".into(),
+            progress: 0.02,
+            message: format!("开始稽核 · 共 {chapter_total} 章"),
             cost_cny: 0.0,
         });
-        let ctx = wl_agents::AgentCtx::new(provider.as_ref(), &model);
-        let prior = db.issues_for_chapter(&chapter.id).unwrap_or_default();
+        let ctx = wl_agents::AgentCtx::new(provider.as_ref(), &model).with_profiles(agents);
         let lint = wl_text::LintConfig {
             target_words,
             ..Default::default()
         };
-        let req = wl_agents::AuditRequest {
-            world_id: world_id.clone(),
-            chapter_id: chapter.id.clone(),
-            chapter_idx: chapter.idx,
-            text: &chapter.body_md,
-            state: &state_data,
-            prior_issues: &prior,
-            lint: &lint,
-        };
-        match wl_agents::audit(&ctx, req).await {
-            Ok(mut report) => {
-                wl_engine::namespace_issues(&chapter.id, &mut report.issues);
-                if let Err(err) = db.replace_issues_for_chapter(&chapter.id, &report.issues) {
-                    tracing::error!("save issues: {err}");
+        let mut totals = (0usize, 0usize, 0usize, 0usize);
+        for (i, chapter) in chapters.iter().enumerate() {
+            sink.emit(wl_engine::EngineEvent::Progress {
+                stage: "audit".into(),
+                progress: 0.05 + 0.9 * (i as f32 / chapter_total as f32),
+                message: format!("第 {} 章 · 第 {}/{} 章", chapter.idx, i + 1, chapter_total),
+                cost_cny: 0.0,
+            });
+            let prior = db.issues_for_chapter(&chapter.id).unwrap_or_default();
+            let req = wl_agents::AuditRequest {
+                world_id: world_id.clone(),
+                chapter_id: chapter.id.clone(),
+                chapter_idx: chapter.idx,
+                text: &chapter.body_md,
+                state: &state_data,
+                prior_issues: &prior,
+                lint: &lint,
+            };
+            let mut report = match wl_agents::audit(&ctx, req).await {
+                Ok(report) => report,
+                Err(err) => {
+                    let _ = app.emit(
+                        "job://error",
+                        json!({ "jobId": job, "message": err.to_string() }),
+                    );
+                    jobs.finish(&job);
+                    return;
                 }
-                let blocker = report
-                    .issues
-                    .iter()
-                    .filter(|i| matches!(i.severity, wl_core::Severity::Blocker))
-                    .count();
-                let major = report
-                    .issues
-                    .iter()
-                    .filter(|i| matches!(i.severity, wl_core::Severity::Major))
-                    .count();
-                let minor = report
-                    .issues
-                    .iter()
-                    .filter(|i| matches!(i.severity, wl_core::Severity::Minor))
-                    .count();
-                let pending = report
-                    .issues
-                    .iter()
-                    .filter(|i| matches!(i.severity, wl_core::Severity::Pending))
-                    .count();
-                sink.emit(wl_engine::EngineEvent::IssuesFound {
-                    chapter_id: chapter.id.clone(),
-                    blocker,
-                    major,
-                    minor,
-                    pending,
-                });
-                sink.emit(wl_engine::EngineEvent::Done {
-                    chapters: 0,
-                    cost_cny: 0.0,
-                });
+            };
+            wl_engine::namespace_issues(&chapter.id, &mut report.issues);
+            if let Err(err) = db.replace_issues_for_chapter(&chapter.id, &report.issues) {
+                tracing::error!("save issues: {err}");
             }
-            Err(err) => {
-                let _ = app.emit(
-                    "job://error",
-                    json!({ "jobId": job, "message": err.to_string() }),
-                );
-            }
+            let count =
+                |sev: wl_core::Severity| report.issues.iter().filter(|i| i.severity == sev).count();
+            let (blocker, major, minor, pending) = (
+                count(wl_core::Severity::Blocker),
+                count(wl_core::Severity::Major),
+                count(wl_core::Severity::Minor),
+                count(wl_core::Severity::Pending),
+            );
+            totals.0 += blocker;
+            totals.1 += major;
+            totals.2 += minor;
+            totals.3 += pending;
+            sink.emit(wl_engine::EngineEvent::IssuesFound {
+                chapter_id: chapter.id.clone(),
+                blocker,
+                major,
+                minor,
+                pending,
+            });
         }
+        sink.emit(wl_engine::EngineEvent::Log {
+            agent: "auditor".into(),
+            action: format!(
+                "全量体检完成：{} 章 · 阻断 {} · 待确认 {} · 存疑 {}",
+                chapter_total, totals.0, totals.1, totals.3
+            ),
+            tokens: 0,
+            ms: 0,
+        });
+        sink.emit(wl_engine::EngineEvent::Done {
+            chapters: 0,
+            cost_cny: 0.0,
+        });
         jobs.finish(&job);
     });
 
-    Ok(json!({ "jobId": job_id }))
+    Ok(json!({ "jobId": job_id, "chapters": chapter_total }))
+}
+
+/// 按用户指示扩充世界观（不写正文、不推进章节）。
+#[tauri::command]
+pub async fn world_expand(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    world_id: String,
+    instruction: String,
+) -> Result<wl_engine::ExpandReport, AppError> {
+    let settings = Settings::load(&state.db)?;
+    let provider = crate::providers::build(&settings).map_err(AppError::bad_request)?;
+    if instruction.trim().is_empty() {
+        return Err(AppError::bad_request("告诉我要往哪个方向扩充"));
+    }
+    let (job_id, cancel) = state.jobs.create("expand", &world_id);
+    let job = job_id.clone();
+    let db = state.db.clone();
+    let jobs = state.jobs.clone();
+    let model = settings.provider.model.clone();
+    let agents = settings.profiles();
+    let sink = Arc::new(TauriSink {
+        app: app.clone(),
+        job_id: job.clone(),
+    });
+    let deps = wl_engine::EngineDeps {
+        db: &db,
+        provider: provider.as_ref(),
+        model: &model,
+        temperature: 0.55,
+        agents,
+        sink,
+        cancel,
+    };
+    let result = wl_engine::expand_world(
+        deps,
+        wl_engine::ExpandOptions {
+            world_id,
+            instruction,
+        },
+    )
+    .await;
+    jobs.finish(&job);
+    match result {
+        Ok(report) => Ok(report),
+        // 扩充是同步命令：错误直接返回给调用方，不要再发 job://error，
+        // 否则控制台会收到两条一样的失败提示。
+        Err(err) => Err(AppError::new("expand", "扩充失败").with_detail(err.to_string())),
+    }
 }
 
 #[tauri::command]
@@ -299,27 +377,14 @@ pub fn console_state(state: State<'_, AppState>, world_id: String) -> Result<Val
     // 存储按时间倒序，日志流按正序读
     logs.reverse();
 
-    let defs = [
-        ("architect", "Architect", "世界骨架"),
-        ("casting", "Casting", "角色铸造"),
-        ("showrunner", "Showrunner", "节拍"),
-        ("actor", "Actor", "角色意图"),
-        ("arbiter", "Arbiter", "裁决"),
-        ("writer", "Writer", "叙事"),
-        ("critic", "Critic", "文笔"),
-        ("auditor", "Auditor", "事实"),
-        ("advocate", "Advocate", "辩护"),
-        ("judge", "Judge", "定案"),
-        ("archivist", "Archivist", "归档"),
-    ];
-    let agents: Vec<Value> = defs
+    let agents: Vec<Value> = wl_agents::prompts::AGENTS
         .iter()
-        .map(|(key, name, role)| {
-            let last = runs.iter().find(|r| r.role == *key);
+        .map(|meta| {
+            let last = runs.iter().find(|r| r.role == meta.key);
             json!({
-                "key": key,
-                "name": name,
-                "role": role,
+                "key": meta.key,
+                "name": meta.name,
+                "role": meta.role,
                 "status": if last.is_some() { "done" } else { "idle" },
                 "lastOutput": last
                     .map(|r| format!("{} · {} tok · {} ms", r.model, r.prompt_tokens + r.completion_tokens, r.latency_ms))

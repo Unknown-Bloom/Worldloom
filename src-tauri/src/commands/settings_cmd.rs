@@ -17,6 +17,35 @@ const MODELS_DEADLINE_SECS: u64 = 16;
 const BALANCE_DEADLINE_SECS: u64 = 15;
 const CHAT_DEADLINE_SECS: u64 = 20;
 
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentMetaView {
+    pub key: String,
+    pub name: String,
+    pub role: String,
+    pub llm: bool,
+    pub default_thinking: String,
+    pub default_prompt: String,
+}
+
+/// 设置页的 Agent 目录：显示名、默认思考强度与默认提示词。
+///
+/// 没有这一步，前端就得把提示词再抄一份，改一处忘一处。
+#[tauri::command]
+pub fn agent_catalog() -> Vec<AgentMetaView> {
+    wl_agents::prompts::AGENTS
+        .iter()
+        .map(|meta| AgentMetaView {
+            key: meta.key.to_string(),
+            name: meta.name.to_string(),
+            role: meta.role.to_string(),
+            llm: meta.llm,
+            default_thinking: meta.default_thinking.to_string(),
+            default_prompt: wl_agents::prompts::base(meta.key).to_string(),
+        })
+        .collect()
+}
+
 #[tauri::command]
 pub fn settings_get(state: State<'_, AppState>) -> Result<Settings, AppError> {
     Ok(Settings::load(&state.db)?)
@@ -144,6 +173,8 @@ async fn step_chat(provider: &OpenAiProvider, base: &str, model: &str) -> Result
         response: ResponseFormat::Text,
         task: Some("ping".into()),
         seed: None,
+        // 连接测试必须秒回：即使模型默认开思考也由 Provider 配置强制关闭。
+        thinking: None,
     };
     match tokio::time::timeout(
         Duration::from_secs(CHAT_DEADLINE_SECS),

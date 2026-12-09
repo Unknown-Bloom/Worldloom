@@ -37,6 +37,34 @@
 
 ## 3. 各 Agent 的 JSON 形状
 
+### Producer（控制台产品经理）
+```json
+{
+  "reply": "先接住用户的意思，再说清下一步；不夸大、不声称已完成。",
+  "suggestions": [
+    {"kind": "expand_world", "label": "扩充「记忆税」", "detail": "补 3–5 条可查的规则，不改正文。",
+     "params": {"instruction": "补完征收方式与逃避后果", "focus": "世界观"}},
+    {"kind": "write", "label": "续写 1 章", "detail": "顺着当前节拍写，不急着铺开。",
+     "params": {"chapters": 1, "guidance": "围绕记忆税写一场交易冲突"}}
+  ]
+}
+```
+`kind ∈ {write, expand_world, review_issues, tune_style, freeform}`。Producer 只提议，不执行；
+用户点选后由前端调用 `generate_start` / `world_expand` / 页面跳转。
+
+### Worldsmith（设定扩充）
+```json
+{
+  "summary": "补齐记忆税的执行细节",
+  "entities": [{"key":"tax_office","kind":"faction","name":"记忆税务局","one_liner":"...","sheet":{}}],
+  "relations": [{"src":"tax_office","dst":"墨雨","kind":"covert_deal","label":"暗中交易","strength":0.4}],
+  "facts": [{"subject":"tax_office","predicate":"规则","object":"每月十五称重","fact_type":"canon","locked":true}],
+  "hooks": [{"title":"税局的秤","kind":"item","expected_payoff":"秤上残留的记忆暴露勾连"}]
+}
+```
+Worldsmith 只提交新增项：不推进章节号、不覆盖已有 `(主体, 谓词)` 有效事实；
+引用现有实体时可直接使用输入里的 id 或名称。
+
 ### Architect（开局）
 ```json
 {

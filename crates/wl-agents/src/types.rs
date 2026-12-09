@@ -97,6 +97,47 @@ fn half() -> f32 {
     0.5
 }
 
+// ------------------------- Producer / Worldsmith -------------------------
+
+/// 产品经理给出的一个下一步选项。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ProducerSuggestion {
+    /// `write` / `expand_world` / `review_issues` / `tune_style` / `freeform`。
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub detail: String,
+    /// 结构化参数：write 用 chapters/guidance，expand_world 用 instruction/focus。
+    #[serde(default)]
+    pub params: serde_json::Value,
+}
+
+/// 产品经理的一次回复。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ProducerOutput {
+    #[serde(default)]
+    pub reply: String,
+    #[serde(default)]
+    pub suggestions: Vec<ProducerSuggestion>,
+}
+
+/// Worldsmith 的扩写结果：只含新增部分。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WorldExtendOutput {
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub entities: Vec<EntitySeed>,
+    #[serde(default)]
+    pub relations: Vec<RelationSeed>,
+    #[serde(default)]
+    pub facts: Vec<FactSeed>,
+    #[serde(default)]
+    pub hooks: Vec<HookSeed>,
+}
+
 /// Showrunner 输出：一拍节拍。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Beat {

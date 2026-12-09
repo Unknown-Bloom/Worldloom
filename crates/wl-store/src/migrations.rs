@@ -3,8 +3,9 @@
 //! `MIGRATIONS[i]` 把库从版本 `i` 升到 `i+1`，版本号用 SQLite 内置的 `PRAGMA user_version`
 //! 记录。`Db::migrate` 逐条在**独立事务**里执行：中途失败不会留下半套表。
 //!
-//! 所有语句都是 `IF NOT EXISTS`，因此即使 `user_version` 被外部改写、重复执行也不报错
-//! （幂等）。这是“必须可重复 migrate 不报错”的兜底。
+//! v1/v2 的建表与拷贝都能重复执行；v3 的 `ALTER TABLE ... ADD COLUMN` 依赖
+//! `PRAGMA user_version` 保证只跑一次。如果外部强行改写版本号，请先把库备份——
+//! SQLite 不支持 `ADD COLUMN IF NOT EXISTS`，这里不假装它是幂等的。
 //!
 //! 设计要点（对应 PLAN §12 与任务书）：
 //! - 枚举存 TEXT（snake_case 字面量），数组/对象存 JSON TEXT，布尔存 INTEGER 0/1。
@@ -325,5 +326,22 @@ FROM hooks;
 DROP TABLE hooks;
 ALTER TABLE hooks_v2 RENAME TO hooks;
 CREATE INDEX IF NOT EXISTS ix_hooks_world_status ON hooks(world_id, status);
+"#,
+    /* v3：问题清单允许用户写意见；控制台的产品经理对话落库。
+     *
+     * `user_note` 直接挂在 issue 上：重审同一章时按 `code` 迁移旧意见，
+     * 用户写下的判断不会因为一次重新稽核就消失。 */
+    r#"
+ALTER TABLE issues ADD COLUMN user_note TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS pm_messages (
+    id TEXT PRIMARY KEY,
+    world_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    suggestions TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_pm_messages_world ON pm_messages(world_id, created_at);
 "#,
 ];

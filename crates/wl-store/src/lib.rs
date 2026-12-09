@@ -26,6 +26,7 @@ mod fts;
 mod import;
 mod issue;
 mod migrations;
+mod pm;
 mod run;
 mod settings;
 mod state;
@@ -37,4 +38,5 @@ mod world;
 
 pub use db::Db;
 pub use error::StoreError;
+pub use pm::PmMessage;
 pub use types::{AgentRun, ImportJob, StyleProfile, WorldStats};

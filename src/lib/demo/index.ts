@@ -1,4 +1,5 @@
 import type {
+  AgentMeta,
   Chapter,
   ChapterCreatedPayload,
   Entity,
@@ -8,6 +9,8 @@ import type {
   Job,
   JobProgressPayload,
   LogLine,
+  PmMessage,
+  ProducerSuggestion,
   Relation,
   Settings,
   World,
@@ -382,6 +385,95 @@ function materializeImport(worldId: string): void {
 /* invoke                                                              */
 /* ------------------------------------------------------------------ */
 
+const AGENT_CATALOG: AgentMeta[] = [
+  ['producer', 'Producer', '产品经理 · 对接口', 'medium', '你是这部小说的产品经理……'],
+  ['architect', 'Architect', '世界骨架', 'medium', '你是世界架构师……'],
+  ['worldsmith', 'Worldsmith', '设定扩充', 'high', '你是世界设定师……'],
+  ['casting', 'Casting', '角色铸造', 'low', '你是选角导演……'],
+  ['showrunner', 'Showrunner', '节拍', 'medium', '你是总导演……'],
+  ['actor', 'Actor', '角色意图', 'off', '你是某个角色的扮演者……'],
+  ['arbiter', 'Arbiter', '裁决', 'medium', '你是裁定者……'],
+  ['writer', 'Writer', '叙事', 'off', '你是小说写作者……'],
+  ['critic', 'Critic', '文笔', 'low', '你是文学评论家……'],
+  ['auditor', 'Auditor', '事实', 'high', '你是设定稽核员……'],
+  ['advocate', 'Advocate', '辩护', 'medium', '你是辩护律师……'],
+  ['judge', 'Judge', '定案', 'off', '纯 Rust 定案，不接模型。'],
+  ['archivist', 'Archivist', '归档', 'off', '你是档案管理员……'],
+  ['import_extract', 'ImportExtract', '旧稿抽取', 'off', '你是旧稿逆向工程师……'],
+  ['reconcile', 'Reconcile', '设定对齐', 'medium', '你是设定对齐员……']
+].map(([key, name, role, thinking, prompt]) => ({
+  key,
+  name,
+  role,
+  llm: key !== 'judge',
+  defaultThinking: thinking as AgentMeta['defaultThinking'],
+  defaultPrompt: prompt
+}));
+
+function demoPmMessages(worldId: string, message: string): PmMessage[] {
+  const writeSuggestion: ProducerSuggestion = {
+    kind: 'write',
+    label: '续写 1 章',
+    detail: '顺着当前节拍写下去，保留现有伏笔。',
+    params: { chapters: 1, guidance: message }
+  };
+  const expandSuggestion: ProducerSuggestion = {
+    kind: 'expand_world',
+    label: '扩充世界观',
+    detail: '补一组能马上用上的设定条目，不推进正文。',
+    params: { instruction: message, focus: '世界观' }
+  };
+  const issueSuggestion: ProducerSuggestion = {
+    kind: 'review_issues',
+    label: '去问题清单拍板',
+    detail: '按严重度排好，等你的意见。',
+    params: {}
+  };
+  const styleSuggestion: ProducerSuggestion = {
+    kind: 'tune_style',
+    label: '调整文风与思考强度',
+    detail: '到设置里改 Agent 的提示词或思考强度。',
+    params: {}
+  };
+
+  let reply = '我听见了。你想先动手，还是先补世界？我可以把下一步拆成你能直接点的选项。';
+  let suggestions: ProducerSuggestion[] = [writeSuggestion, expandSuggestion, issueSuggestion];
+
+  if (/设定|世界观|扩充|补/.test(message)) {
+    reply = '这个方向值得先做。补设定不会推进时间线，也不会把正文写乱；补完再写，章节会稳很多。';
+    suggestions = [expandSuggestion, writeSuggestion];
+  } else if (/问题|意见|矛盾|审/.test(message)) {
+    reply = '先去问题清单看一眼最稳。你可以把不同判断写在「我的意见」里，重写和后续稽核都会带上它。';
+    suggestions = [issueSuggestion, writeSuggestion];
+  } else if (/风格|文笔|提示词|思考/.test(message)) {
+    reply = '这属于产品参数，不用改代码。设置里每个 Agent 都能单独调思考强度和提示词，改完下一轮就生效。';
+    suggestions = [styleSuggestion, writeSuggestion];
+  } else if (/写|续|章/.test(message)) {
+    reply = '可以。现在最顺的是顺着当前节拍写一章，不急着一次铺太开；写完再决定要不要补设定。';
+    suggestions = [writeSuggestion, expandSuggestion];
+  }
+
+  const nowIso = new Date().toISOString();
+  return [
+    {
+      id: uid('pm-user'),
+      worldId,
+      role: 'user',
+      content: message,
+      suggestions: [],
+      createdAt: nowIso
+    },
+    {
+      id: uid('pm-pm'),
+      worldId,
+      role: 'assistant',
+      content: reply,
+      suggestions,
+      createdAt: new Date().toISOString()
+    }
+  ];
+}
+
 export async function demoInvoke(cmd: string, raw: Record<string, unknown>): Promise<unknown> {
   await delay();
   const s = db();
@@ -425,6 +517,7 @@ export async function demoInvoke(cmd: string, raw: Record<string, unknown>): Pro
       s.relations[id] = [];
       s.chapters[id] = [];
       s.issues[id] = [];
+      s.pm[id] = [];
       s.logs[id] = [];
       s.beats[id] = {
         idx: 1,
@@ -553,6 +646,135 @@ export async function demoInvoke(cmd: string, raw: Record<string, unknown>): Pro
       throw new Error(`问题不存在：${id}`);
     }
 
+    case 'issue_comment': {
+      const id = String(args.id);
+      const note = String(args.note ?? '');
+      for (const worldId of Object.keys(s.issues)) {
+        const found = s.issues[worldId].find((i) => i.id === id);
+        if (!found) continue;
+        found.userNote = note;
+        syncWorld(worldId);
+        return clone(found);
+      }
+      throw new Error(`问题不存在：${id}`);
+    }
+
+    case 'issue_rewrite': {
+      const id = String(args.id);
+      for (const worldId of Object.keys(s.issues)) {
+        const found = s.issues[worldId].find((i) => i.id === id);
+        if (!found) continue;
+        found.status = 'auto_fixed';
+        syncWorld(worldId);
+        return {
+          saved: true,
+          blockers: 0,
+          issues: 0,
+          costCny: 0.06,
+          message: '演示模式：重写已完成，原文已更新'
+        };
+      }
+      throw new Error(`问题不存在：${id}`);
+    }
+
+    case 'agent_catalog':
+      return clone(AGENT_CATALOG);
+
+    case 'pm_history': {
+      const worldId = String(args.worldId);
+      return clone(s.pm[worldId] ?? []);
+    }
+
+    case 'pm_clear': {
+      const worldId = String(args.worldId);
+      s.pm[worldId] = [];
+      return;
+    }
+
+    case 'pm_chat': {
+      const worldId = String(args.worldId);
+      requireWorld(worldId);
+      const messages = demoPmMessages(worldId, String(args.message ?? ''));
+      s.pm[worldId] = [...(s.pm[worldId] ?? []), ...messages];
+      const reply = messages.at(-1);
+      if (reply) {
+        s.logs[worldId] = [
+          ...(s.logs[worldId] ?? []),
+          {
+            ts: new Date().toISOString(),
+            agent: 'Producer',
+            action: '陪你聊了一轮，给出下一步选项',
+            tokens: 420,
+            ms: 880
+          }
+        ];
+        emit('log://line', s.logs[worldId].at(-1));
+      }
+      return clone(messages);
+    }
+
+    case 'world_expand': {
+      const worldId = String(args.worldId);
+      const instruction = String(args.instruction ?? '');
+      const detail = requireWorld(worldId);
+      const nowIso = new Date().toISOString();
+      const entities = (s.entities[worldId] ??= []);
+      const facts = (s.facts[worldId] ??= []);
+      const seed: Entity = {
+        id: uid('ent'),
+        worldId,
+        kind: 'location',
+        name: '补写的地点',
+        aliases: [],
+        oneLiner: instruction || '按你的方向新增的世界条目',
+        sheet: { source: '产品经理扩充' },
+        origin: 'derived',
+        status: 'active',
+        firstAppearanceChapter: 0,
+        updatedAt: nowIso
+      };
+      entities.push(seed);
+      const fact: Fact = {
+        id: uid('fact'),
+        worldId,
+        subjectId: seed.id,
+        subjectName: seed.name,
+        predicate: '用途',
+        objectText: instruction || '补完的设定',
+        factType: 'canon',
+        confidence: 0.95,
+        origin: 'derived',
+        sourceChapter: detail.stats.chapters,
+        validFromChapter: Math.max(1, detail.stats.chapters),
+        validUntilChapter: null,
+        locked: true
+      };
+      facts.push(fact);
+      detail.stats.entities = entities.length;
+      detail.stats.facts = facts.length;
+      syncWorld(worldId);
+      s.logs[worldId] = [
+        ...(s.logs[worldId] ?? []),
+        {
+          ts: new Date().toISOString(),
+          agent: 'Worldsmith',
+          action: `按「${instruction.slice(0, 18) || '你的方向'}」补了 1 个实体、1 条 canon`,
+          tokens: 1120,
+          ms: 2400
+        }
+      ];
+      emit('log://line', s.logs[worldId].at(-1));
+      return {
+        summary: '演示模式：已补一条世界观设定',
+        entities: 1,
+        relations: 0,
+        facts: 1,
+        hooks: 0,
+        skipped: [],
+        costCny: 0.12
+      };
+    }
+
     case 'audit_run': {
       const worldId = String(args.worldId);
       const job: Job = {
@@ -587,6 +809,9 @@ export async function demoInvoke(cmd: string, raw: Record<string, unknown>): Pro
             message: label,
             costCny: job.costCny
           } satisfies JobProgressPayload);
+          if (progress === 100) {
+            emit('job://done', { jobId: job.id, chapters: 0, costCny: job.costCny });
+          }
         }, 300 + i * 520);
         track(job.id, handle);
       });
@@ -643,7 +868,8 @@ export async function demoInvoke(cmd: string, raw: Record<string, unknown>): Pro
       s.settings = {
         provider: { ...s.settings.provider, ...(patch.provider ?? {}) },
         generation: { ...s.settings.generation, ...(patch.generation ?? {}) },
-        audit: { ...s.settings.audit, ...(patch.audit ?? {}) }
+        audit: { ...s.settings.audit, ...(patch.audit ?? {}) },
+        agents: { ...s.settings.agents, ...(patch.agents ?? {}) }
       };
       return clone(s.settings);
     }

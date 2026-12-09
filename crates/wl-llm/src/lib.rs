@@ -34,7 +34,8 @@ pub use openai::{
 pub use pricing::{cost_cny, price_for, Price};
 pub use provider::LlmProvider;
 pub use types::{
-    Capabilities, CompletionRequest, CompletionResponse, Message, ResponseFormat, Role, Usage,
+    Capabilities, CompletionRequest, CompletionResponse, Message, ResponseFormat, Role,
+    ThinkingEffort, Usage,
 };
 
 #[cfg(test)]

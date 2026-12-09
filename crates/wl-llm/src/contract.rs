@@ -781,6 +781,7 @@ mod tests {
                 response: ResponseFormat::JsonObject,
                 task: Some("architect".into()),
                 seed: Some(0),
+                thinking: None,
             },
             schema,
         )

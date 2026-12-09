@@ -61,6 +61,9 @@ pub struct Issue {
     pub conflicting_fact_ids: Vec<String>,
     pub explanation: String,
     pub suggested_fix: String,
+    /// 用户对这条问题的意见 / 判断。空串表示没写过。
+    #[serde(default)]
+    pub user_note: String,
     pub status: IssueStatus,
     pub layer: AuditLayer,
     pub created_at: String,

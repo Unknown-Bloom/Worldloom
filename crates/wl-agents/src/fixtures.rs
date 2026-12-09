@@ -23,7 +23,9 @@ fn body(paras: &[&str]) -> String {
 pub fn mock_fixtures() -> HashMap<String, Vec<String>> {
     let mut m: HashMap<String, Vec<String>> = HashMap::new();
 
+    m.insert("producer".into(), vec![producer()]);
     m.insert("architect".into(), vec![architect()]);
+    m.insert("worldsmith".into(), vec![worldsmith()]);
     m.insert("casting".into(), vec![casting()]);
     m.insert(
         "showrunner".into(),
@@ -46,6 +48,53 @@ pub fn mock_fixtures() -> HashMap<String, Vec<String>> {
     m.insert("reconcile".into(), vec![reconcile()]);
 
     m
+}
+
+fn producer() -> String {
+    s(json!({
+        "reply": "明白，你想先把世界本身养厚一点，而不是急着往下写。这样最稳：先把「记忆税」和「缄默会」的规矩补成能查的条文，再决定下一章让谁撞上它。要不要我先按这个方向扩充两条设定？",
+        "suggestions": [
+            {
+                "kind": "expand_world",
+                "label": "扩充「记忆税」与「缄默会」",
+                "detail": "补 3–5 条可查的规则与相关地点，不改动现有正文。",
+                "params": {
+                    "instruction": "补完记忆税的征收方式、逃避后果，以及缄默会与档案库之间的制衡关系。",
+                    "focus": "世界观"
+                }
+            },
+            {
+                "kind": "write",
+                "label": "先续写 1 章试试",
+                "detail": "用现在的设定写一章，看看读者能不能跟上。",
+                "params": { "chapters": 1, "guidance": "围绕记忆税写一场具体的交易冲突" }
+            }
+        ]
+    }))
+}
+
+fn worldsmith() -> String {
+    s(json!({
+        "summary": "补齐记忆税与缄默会的执行细节，让后续章节有可落地的规则冲突。",
+        "entities": [
+            {"key": "tax_office", "kind": "faction", "name": "记忆税务局",
+             "one_liner": "按记忆重量抽税的灰色机构", "aliases": ["税局"],
+             "sheet": {"规矩": "每月十五称重，欠税者以记忆抵缴"}},
+            {"key": "tax_scale", "kind": "item", "name": "称忆秤",
+             "one_liner": "称量记忆重量的铜秤", "aliases": [],
+             "sheet": {"限制": "称过的记忆无法再回到原主"}}
+        ],
+        "relations": [
+            {"src": "tax_office", "dst": "墨雨", "kind": "covert_deal", "label": "暗中交易", "strength": 0.4}
+        ],
+        "facts": [
+            {"subject": "tax_office", "predicate": "规则", "object": "每月十五称重，欠税者以记忆抵缴", "fact_type": "canon", "locked": true},
+            {"subject": "tax_scale", "predicate": "限制", "object": "称过的记忆无法再回到原主", "fact_type": "canon", "locked": true}
+        ],
+        "hooks": [
+            {"title": "税局的称忆秤", "kind": "item", "expected_payoff": "秤上残留的记忆暴露税局与黑市的勾连"}
+        ]
+    }))
 }
 
 fn architect() -> String {
@@ -371,7 +420,9 @@ mod tests {
     fn all_tasks_present() {
         let f = mock_fixtures();
         for task in [
+            "producer",
             "architect",
+            "worldsmith",
             "casting",
             "showrunner",
             "actor",

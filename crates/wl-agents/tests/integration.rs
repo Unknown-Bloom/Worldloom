@@ -185,6 +185,7 @@ async fn audit_runs_all_layers_and_regression() {
         conflicting_fact_ids: vec![],
         explanation: "上章的时间线问题".into(),
         suggested_fix: String::new(),
+        user_note: String::new(),
         status: IssueStatus::Open,
         layer: wl_core::AuditLayer::L2,
         created_at: String::new(),

@@ -1,5 +1,6 @@
 //! [`AgentCtx`]：Agent 调用统一入口，负责契约调用、错误映射与 token 归因。
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -9,9 +10,26 @@ use serde_json::Value;
 use wl_llm::contract::{complete_json, JsonRequest};
 use wl_llm::{
     Capabilities, CompletionRequest, LlmError, LlmProvider, Message, ResponseFormat, Role,
+    ThinkingEffort,
 };
 
+use crate::prompts;
 use crate::AgentError;
+
+/// 单个 Agent 的用户配置：思考强度 + 自定义系统提示词。
+///
+/// 字段用字符串而不是枚举，是为了让设置 JSON 保持向前兼容：老版本读到未知值
+/// 只会退回默认行为，不会整份设置解析失败。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgentProfile {
+    /// `off` / `low` / `medium` / `high` / `max`；空串表示未配置。
+    pub thinking: String,
+    /// 空串表示使用内置提示词。
+    pub system_prompt: String,
+}
+
+/// 以 task 为键的 Agent 配置表。
+pub type AgentProfiles = HashMap<String, AgentProfile>;
 
 /// 一次 Agent 调用的令牌与成本归因记录。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -52,6 +70,8 @@ pub struct AgentCtx<'a> {
     pub temperature: f32,
     /// 单次最大生成 token。
     pub max_tokens: u32,
+    /// 每个 Agent 的思考强度与提示词覆盖。
+    pub profiles: AgentProfiles,
     traces: Arc<Mutex<Vec<AgentTrace>>>,
 }
 
@@ -63,7 +83,45 @@ impl<'a> AgentCtx<'a> {
             model,
             temperature: 0.7,
             max_tokens: 4096,
+            profiles: AgentProfiles::new(),
             traces: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    /// 挂上用户配置（设置页保存的每 Agent 思考强度与提示词）。
+    pub fn with_profiles(mut self, profiles: AgentProfiles) -> Self {
+        self.profiles = profiles;
+        self
+    }
+
+    fn profile(&self, task: &str) -> Option<&AgentProfile> {
+        self.profiles.get(task)
+    }
+
+    /// 用户自定义了就完整接管；否则用内置提示。结构化调用必须保留 JSON 约束。
+    fn resolve_system(&self, task: &str, builtin: &str, json: bool) -> String {
+        match self
+            .profile(task)
+            .map(|p| p.system_prompt.trim())
+            .filter(|p| !p.is_empty())
+        {
+            Some(custom) if json => format!("{custom}\n\n{}", prompts::JSON_SUFFIX),
+            Some(custom) => custom.to_string(),
+            None => builtin.to_string(),
+        }
+    }
+
+    fn thinking(&self, task: &str) -> Option<ThinkingEffort> {
+        self.profile(task)
+            .and_then(|p| ThinkingEffort::parse(&p.thinking))
+    }
+
+    /// 思考内容也占输出 token。开启思考时给正文预算留同样的余量，
+    /// 否则 DeepSeek 会把 4096 全花在推理上，正文一个字都出不来。
+    fn max_tokens_for(&self, thinking: Option<ThinkingEffort>) -> u32 {
+        match thinking {
+            Some(ThinkingEffort::Off) | None => self.max_tokens,
+            Some(_) => self.max_tokens.saturating_add(2048).min(16_384),
         }
     }
 
@@ -105,9 +163,10 @@ impl<'a> AgentCtx<'a> {
         schema: Value,
     ) -> Result<T, AgentError> {
         let caps = self.capabilities();
+        let base_system = self.resolve_system(task, system, true);
         let (system, response) = if caps.json_schema {
             (
-                system.to_string(),
+                base_system,
                 ResponseFormat::JsonSchema {
                     name: task.to_string(),
                     schema: schema.clone(),
@@ -116,20 +175,22 @@ impl<'a> AgentCtx<'a> {
             )
         } else {
             (
-                format!("{system}\n\n只输出 JSON，不要围栏。"),
+                format!("{base_system}\n\n只输出 JSON，不要围栏。"),
                 ResponseFormat::JsonObject,
             )
         };
 
+        let thinking = self.thinking(task);
         let completion = CompletionRequest {
             model: self.model.to_string(),
             system,
             messages: vec![Message::new(Role::User, user)],
             temperature: self.temperature,
-            max_tokens: self.max_tokens,
+            max_tokens: self.max_tokens_for(thinking),
             response,
             task: Some(task.to_string()),
             seed: None,
+            thinking,
         };
         let req = JsonRequest::new(completion, schema);
 
@@ -158,15 +219,17 @@ impl<'a> AgentCtx<'a> {
 
     /// 纯文本调用（Writer 之外的自由文本场景，如续写范本）。
     pub async fn text(&self, task: &str, system: &str, user: &str) -> Result<String, AgentError> {
+        let thinking = self.thinking(task);
         let completion = CompletionRequest {
             model: self.model.to_string(),
-            system: system.to_string(),
+            system: self.resolve_system(task, system, false),
             messages: vec![Message::new(Role::User, user)],
             temperature: self.temperature,
-            max_tokens: self.max_tokens,
+            max_tokens: self.max_tokens_for(thinking),
             response: ResponseFormat::Text,
             task: Some(task.to_string()),
             seed: None,
+            thinking,
         };
         let started = Instant::now();
         let resp = self.provider.complete(completion).await;

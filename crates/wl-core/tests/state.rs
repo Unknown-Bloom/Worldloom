@@ -608,6 +608,7 @@ fn serde_roundtrip_public_types() {
         conflicting_fact_ids: vec!["fact_1".into()],
         explanation: "年龄矛盾".into(),
         suggested_fix: "核对设定".into(),
+        user_note: String::new(),
         status: IssueStatus::Open,
         layer: AuditLayer::L2,
         created_at: "2026-12-06T00:00:00Z".into(),

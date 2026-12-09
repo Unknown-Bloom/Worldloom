@@ -9,6 +9,7 @@ import type {
   ImportReport,
   Issue,
   LogLine,
+  PmMessage,
   Relation,
   Settings,
   StyleMetrics,
@@ -1353,6 +1354,7 @@ export interface DemoState {
   chapters: Record<string, Chapter[]>;
   issues: Record<string, Issue[]>;
   settings: Settings;
+  pm: Record<string, PmMessage[]>;
   logs: Record<string, LogLine[]>;
   beats: Record<string, Beat>;
   agents: AgentState[];
@@ -1409,7 +1411,9 @@ export function ashLogSeed(): LogLine[] {
 export const logScript = memoryLogScript;
 
 const agents: AgentState[] = [
+  { key: 'producer', name: 'Producer', role: '产品经理 · 对接口', status: 'done', lastOutput: '把「先补设定还是先写」拆成两个选项，等用户拍板。' },
   { key: 'architect', name: 'Architect', role: '世界骨架', status: 'done', lastOutput: '补齐「缄默会」的三条隐藏规则，新增沉钟相关的 2 处地点约束。' },
+  { key: 'worldsmith', name: 'Worldsmith', role: '设定扩充', status: 'idle', lastOutput: '' },
   { key: 'casting', name: 'Casting', role: '角色铸造', status: 'done', lastOutput: '判断本卷无需新增主要角色；阿绫升为常驻配角。' },
   { key: 'showrunner', name: 'Showrunner', role: '节拍', status: 'done', lastOutput: '第 13 拍聚焦林昭与白露，张力上调至高，回收铜钱线。' },
   { key: 'actor', name: 'Actor ×2', role: '角色意图', status: 'done', lastOutput: '林昭想追问母亲死讯；白露想先切断债务再谈条件。' },
@@ -1516,8 +1520,26 @@ export function createDemoState(): DemoState {
       audit: {
         bias: 'strict',
         hookOverdueThreshold: 8
+      },
+      agents: {
+        producer: { thinking: 'medium', systemPrompt: '' },
+        architect: { thinking: 'medium', systemPrompt: '' },
+        worldsmith: { thinking: 'high', systemPrompt: '' },
+        casting: { thinking: 'low', systemPrompt: '' },
+        showrunner: { thinking: 'medium', systemPrompt: '' },
+        actor: { thinking: 'off', systemPrompt: '' },
+        arbiter: { thinking: 'medium', systemPrompt: '' },
+        writer: { thinking: 'off', systemPrompt: '' },
+        critic: { thinking: 'low', systemPrompt: '' },
+        auditor: { thinking: 'high', systemPrompt: '' },
+        advocate: { thinking: 'medium', systemPrompt: '' },
+        judge: { thinking: 'off', systemPrompt: '' },
+        archivist: { thinking: 'off', systemPrompt: '' },
+        import_extract: { thinking: 'off', systemPrompt: '' },
+        reconcile: { thinking: 'medium', systemPrompt: '' }
       }
     },
+    pm: {},
     logs: { 'w-memory': memoryLogSeed(), 'w-ash': ashLogSeed() },
     beats: {
       'w-memory': {
