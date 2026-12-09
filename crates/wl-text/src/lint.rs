@@ -380,7 +380,7 @@ fn lint_dialogue_imbalance(
     }
     let (inside, _lines) = dialogue_stats(text);
     let ratio = inside as f64 / total as f64;
-    if ratio < 0.05 || ratio > 0.70 {
+    if !(0.05..=0.70).contains(&ratio) {
         add(
             seen,
             out,

@@ -242,6 +242,7 @@ pub fn import_preview(
     }))
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn import_run(
     app: AppHandle,
@@ -390,6 +391,7 @@ pub fn import_resplit(
     )))
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn import_run_plan(
     app: AppHandle,
@@ -738,9 +740,7 @@ fn common_root(files: &[CachedFile]) -> Option<String> {
         }
         let mut parts = f.key.split('/');
         let first = parts.next()?;
-        if parts.next().is_none() {
-            return None;
-        }
+        parts.next()?;
         firsts.push(first);
     }
     let first = *firsts.first()?;
@@ -781,7 +781,7 @@ fn clean_file_stem(name: &str) -> String {
         "存稿",
     ] {
         if let Some(stripped) = t.strip_suffix(suffix) {
-            t = stripped.trim_end_matches(|c: char| c == '-' || c == '_' || c == ' ');
+            t = stripped.trim_end_matches(['-', '_', ' ']);
             break;
         }
     }
@@ -894,7 +894,7 @@ fn infer_tags(text: &str) -> Vec<String> {
         })
         .collect();
     // 出现次数接近时按词表顺序，避免「悬疑」因为一个词反复出现压过整本书的类型。
-    scored.sort_by(|a, b| b.1.cmp(&a.1));
+    scored.sort_by_key(|a| std::cmp::Reverse(a.1));
     scored
         .into_iter()
         .take(6)
