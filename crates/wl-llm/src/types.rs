@@ -162,6 +162,15 @@ impl Usage {
     }
 }
 
+/// 流式增量（SSE 的 delta）。空串表示该类型没有新内容。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StreamDelta {
+    /// 推理内容增量（`reasoning_content`）。
+    pub reasoning: String,
+    /// 正文增量。
+    pub content: String,
+}
+
 /// 一次补全响应。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompletionResponse {
@@ -176,6 +185,12 @@ pub struct CompletionResponse {
     /// 推理模型返回的思考内容（DeepSeek `reasoning_content` / OpenRouter `reasoning`）。
     #[serde(default)]
     pub reasoning: Option<String>,
+    /// 命中前缀缓存的 prompt token 数（DeepSeek `prompt_cache_hit_tokens`）。
+    #[serde(default)]
+    pub cache_hit_tokens: u32,
+    /// 未命中缓存的 prompt token 数（DeepSeek `prompt_cache_miss_tokens`）。
+    #[serde(default)]
+    pub cache_miss_tokens: u32,
     /// 端到端耗时（毫秒）。
     pub latency_ms: u64,
 }

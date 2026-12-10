@@ -1,17 +1,22 @@
 //! 导入编排：分批抽取 → 对齐 → 基线化 → 落库。
 //!
-//! 关键取舍：抽取按设置分批（默认 3 章一批）、重叠 1 章。重叠是为了让跨章人物/伏笔
-//! 在相邻批之间能被“看见”，否则第 5 章新登场的人物在第 4 章批里完全不存在。
-//! 每批成功后把结果写入断点文件；网络中断后从已完成批次继续，不重复计费。
+//! 关键取舍：抽取按设置分批（默认 3 章一批），**不重叠**。跨章人物/伏笔由追加式
+//! 会话自然带过来：下一批请求包含上一批原文与抽取结果，既省 token，又让 provider
+//! 的 prefix cache 命中。每批成功后把结果与完整会话写入断点文件；网络中断后从已完成
+//! 批次继续，不重复计费。
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use wl_agents::{AgentCtx, ImportOutput, ReconcileOutput};
+use wl_agents::{
+    AgentCtx, AgentObserver, ExtractTranscript, ImportOutput, ReconcileOutput,
+    DEFAULT_TRANSCRIPT_CHARS,
+};
 use wl_core::{Chapter, ChapterStatus, EntityPatch, Origin, WorldState};
+use wl_llm::Message;
 use wl_store::AgentRun;
 
 use crate::engine::{EngineDeps, EngineError};
@@ -52,10 +57,80 @@ struct ImportCheckpoint {
     degraded: usize,
     warnings: Vec<String>,
     reconcile: Option<ReconcileOutput>,
+    /// 追加式抽取会话。恢复后继续在同一个前缀上追加，缓存才能继续命中。
+    #[serde(default)]
+    transcript: Vec<Message>,
+    #[serde(default)]
+    cache_hit_tokens: u32,
+    #[serde(default)]
+    cache_miss_tokens: u32,
     updated_at: String,
 }
 
 const CHECKPOINT_VERSION: u32 = 1;
+
+/// 把流式 reasoning 增量节流后推给界面。
+///
+/// 推理模型一次会吐很多小块；每块都发 Tauri 事件会在手机上明显卡顿。
+/// 这里按 200 字符或 400ms 聚合，既不卡又能看到“正在想什么”。
+struct ImportObserver {
+    sink: Arc<dyn EventSink>,
+    show_thinking: bool,
+    streamed: AtomicBool,
+    buffer: Mutex<(String, Instant)>,
+}
+
+impl ImportObserver {
+    fn new(sink: Arc<dyn EventSink>, show_thinking: bool) -> Self {
+        Self {
+            sink,
+            show_thinking,
+            streamed: AtomicBool::new(false),
+            buffer: Mutex::new((String::new(), Instant::now())),
+        }
+    }
+
+    fn streamed(&self) -> bool {
+        self.streamed.load(Ordering::Relaxed)
+    }
+
+    fn flush(&self) {
+        let text = {
+            let mut guard = self.buffer.lock().unwrap_or_else(|e| e.into_inner());
+            let text = std::mem::take(&mut guard.0);
+            guard.1 = Instant::now();
+            text
+        };
+        if text.is_empty() {
+            return;
+        }
+        self.sink.emit(EngineEvent::Thought {
+            agent: "ImportExtract".into(),
+            stage: "extract".into(),
+            kind: "reasoning_delta".into(),
+            title: "思考中".into(),
+            detail: text,
+        });
+    }
+}
+
+impl AgentObserver for ImportObserver {
+    fn on_reasoning(&self, _task: &str, delta: &str) {
+        if !self.show_thinking || delta.is_empty() {
+            return;
+        }
+        self.streamed.store(true, Ordering::Relaxed);
+        let should_flush = {
+            let mut guard = self.buffer.lock().unwrap_or_else(|e| e.into_inner());
+            guard.0.push_str(delta);
+            guard.0.chars().count() >= 200
+                || guard.1.elapsed() >= Duration::from_millis(400)
+        };
+        if should_flush {
+            self.flush();
+        }
+    }
+}
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ConflictView {
@@ -84,6 +159,10 @@ pub struct ImportReport {
     pub degraded: usize,
     /// 非致命告警：某批/某章输出被截断后重试、最终跳过等，必须让用户看见。
     pub warnings: Vec<String>,
+    /// 命中前缀缓存的 prompt token 总数。
+    pub cache_hit_tokens: u32,
+    /// 未命中缓存的 prompt token 总数。
+    pub cache_miss_tokens: u32,
 }
 
 fn fingerprint(opts: &ImportOptions, model: &str) -> String {
@@ -129,12 +208,12 @@ async fn persist_checkpoint(path: &Path, checkpoint: &ImportCheckpoint) -> std::
 /// 「最后活动」倒计时，让用户误以为一直在动。
 async fn extract_with_heartbeat(
     ctx: &AgentCtx<'_>,
+    transcript: &mut ExtractTranscript,
     batch: &[(i32, String)],
-    settings: Option<&str>,
     sink: &Arc<dyn EventSink>,
     label: String,
 ) -> Result<ImportOutput, wl_agents::AgentError> {
-    let future = wl_agents::extract_batch(ctx, batch, settings);
+    let future = wl_agents::extract_batch_in_session(ctx, transcript, batch);
     tokio::pin!(future);
     let mut ticker = tokio::time::interval(Duration::from_secs(5));
     ticker.tick().await;
@@ -166,12 +245,20 @@ pub async fn run_import(
         return Ok(ImportReport::default());
     }
 
-    let mut ctx = AgentCtx::new(deps.provider, deps.model).with_profiles(deps.agents.clone());
+    let observer = Arc::new(ImportObserver::new(
+        deps.sink.clone(),
+        opts.show_thinking,
+    ));
+    let mut ctx = AgentCtx::new(deps.provider, deps.model)
+        .with_profiles(deps.agents.clone())
+        .with_observer(observer.clone());
     ctx.max_tokens = opts.max_output_tokens.max(512);
     ctx.temperature = deps.temperature;
     let mut cost = 0.0f64;
     let mut degraded = 0usize;
     let mut warnings: Vec<String> = Vec::new();
+    let mut cache_hit_tokens = 0u32;
+    let mut cache_miss_tokens = 0u32;
     // 本轮是否收到过非空 reasoning；用来在首轮结束后判断模型是否支持思考。
     let mut reasoning_seen = false;
     let mut reasoning_notice_sent = false;
@@ -189,13 +276,9 @@ pub async fn run_import(
         .iter()
         .map(|c| (c.idx, format!("【第{}章 {}】\n{}", c.idx, c.title, c.body)))
         .collect();
-    let batches = wl_agents::batch_chapters(&pairs, opts.batch_chapters.max(1), 1);
+    let batches = wl_agents::batch_chapters(&pairs, opts.batch_chapters.max(1), 0);
     let total = batches.len().max(1);
-    let settings = if opts.settings_text.is_empty() {
-        None
-    } else {
-        Some(opts.settings_text.as_str())
-    };
+    let mut transcript = ExtractTranscript::new(&opts.settings_text, DEFAULT_TRANSCRIPT_CHARS);
 
     // ---------- 断点续跑 ----------
     let checkpoint_key = fingerprint(&opts, deps.model);
@@ -210,6 +293,16 @@ pub async fn run_import(
             degraded = cp.degraded;
             warnings = cp.warnings;
             saved_reconcile = cp.reconcile;
+            cache_hit_tokens = cp.cache_hit_tokens;
+            cache_miss_tokens = cp.cache_miss_tokens;
+            if !cp.transcript.is_empty() {
+                transcript = ExtractTranscript::from_messages(
+                    cp.transcript,
+                    DEFAULT_TRANSCRIPT_CHARS,
+                );
+            } else if resumed_batches > 0 {
+                warnings.push("旧断点没有会话记录：本次续跑只能复用抽取结果，缓存前缀会重新建立".into());
+            }
             if resumed_batches > 0 {
                 deps.sink.emit(EngineEvent::Progress {
                     stage: "extract".into(),
@@ -258,8 +351,8 @@ pub async fn run_import(
         });
         let out = match extract_with_heartbeat(
             &ctx,
+            &mut transcript,
             batch,
-            settings,
             &deps.sink,
             format!("抽取第 {} 批", i + 1),
         )
@@ -274,8 +367,8 @@ pub async fn run_import(
                 for (idx, text) in batch {
                     match extract_with_heartbeat(
                         &ctx,
+                        &mut transcript,
                         &[(*idx, text.clone())],
-                        settings,
                         &deps.sink,
                         format!("逐章重试第 {idx} 章"),
                     )
@@ -301,6 +394,9 @@ pub async fn run_import(
             Err(err) => return Err(err.into()),
         };
         merge_into(&mut merged, out);
+        observer.flush();
+        let mut batch_hit = 0u32;
+        let mut batch_miss = 0u32;
         for t in ctx.take_traces() {
             let usage = wl_llm::Usage {
                 prompt_tokens: t.prompt_tokens,
@@ -314,7 +410,14 @@ pub async fn run_import(
             if !t.reasoning.trim().is_empty() {
                 reasoning_seen = true;
             }
-            emit_thought(&deps, &opts, &t, "extract");
+            batch_hit = batch_hit.saturating_add(t.cache_hit_tokens);
+            batch_miss = batch_miss.saturating_add(t.cache_miss_tokens);
+            cache_hit_tokens = cache_hit_tokens.saturating_add(t.cache_hit_tokens);
+            cache_miss_tokens = cache_miss_tokens.saturating_add(t.cache_miss_tokens);
+            // 已经流式推过思考就不重复整段；没流式时补一条完整 reasoning。
+            if !observer.streamed() {
+                emit_thought(&deps, &opts, &t, "extract");
+            }
             let _ = deps.db.log_run(&AgentRun {
                 id: format!("run_{}", uuid::Uuid::new_v4().simple()),
                 world_id: opts.world_id.clone(),
@@ -336,6 +439,21 @@ pub async fn run_import(
                 action: format!("第 {} 批抽取完成", i + 1),
                 tokens: t.prompt_tokens + t.completion_tokens,
                 ms: t.latency_ms,
+            });
+        }
+
+        if batch_hit + batch_miss > 0 {
+            let batch_total = batch_hit + batch_miss;
+            let all_total = cache_hit_tokens + cache_miss_tokens;
+            deps.sink.emit(EngineEvent::Thought {
+                agent: "ImportExtract".into(),
+                stage: "extract".into(),
+                kind: "cache".into(),
+                title: "前缀缓存".into(),
+                detail: format!(
+                    "本批命中 {batch_hit}/{batch_total} 输入 tokens（{:.0}%）；累计命中 {cache_hit_tokens}/{all_total}",
+                    batch_hit as f64 / batch_total as f64 * 100.0
+                ),
             });
         }
 
@@ -361,6 +479,9 @@ pub async fn run_import(
                 degraded,
                 warnings: warnings.clone(),
                 reconcile: saved_reconcile.clone(),
+                transcript: transcript.messages.clone(),
+                cache_hit_tokens,
+                cache_miss_tokens,
                 updated_at: chrono::Utc::now().to_rfc3339(),
             };
             if let Err(err) = persist_checkpoint(path, &checkpoint).await {
@@ -387,6 +508,8 @@ pub async fn run_import(
             message: "与设定集对齐".into(),
             cost_cny: cost,
         });
+        // 对齐阶段不再流式（同一 observer 会把 reasoning 标成 extract），用完整 trace 展示。
+        ctx.observer = None;
         let r = wl_agents::reconcile(&ctx, &merged, &opts.settings_text).await?;
         for t in ctx.take_traces() {
             let usage = wl_llm::Usage {
@@ -394,6 +517,8 @@ pub async fn run_import(
                 completion_tokens: t.completion_tokens,
             };
             cost += wl_llm::cost_cny(&t.model, usage);
+            cache_hit_tokens = cache_hit_tokens.saturating_add(t.cache_hit_tokens);
+            cache_miss_tokens = cache_miss_tokens.saturating_add(t.cache_miss_tokens);
             emit_thought(&deps, &opts, &t, "reconcile");
         }
         if let Some(path) = opts.checkpoint_path.as_deref() {
@@ -406,6 +531,9 @@ pub async fn run_import(
                 degraded,
                 warnings: warnings.clone(),
                 reconcile: Some(r.clone()),
+                transcript: transcript.messages.clone(),
+                cache_hit_tokens,
+                cache_miss_tokens,
                 updated_at: chrono::Utc::now().to_rfc3339(),
             };
             let _ = persist_checkpoint(path, &checkpoint).await;
@@ -506,6 +634,8 @@ pub async fn run_import(
         cost_cny: cost,
         degraded,
         warnings,
+        cache_hit_tokens,
+        cache_miss_tokens,
     };
 
     deps.sink.emit(EngineEvent::Progress {

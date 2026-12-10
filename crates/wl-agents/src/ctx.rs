@@ -7,10 +7,10 @@ use std::time::Instant;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use wl_llm::contract::{complete_json, JsonRequest};
+use wl_llm::contract::{complete_json_streaming, JsonRequest};
 use wl_llm::{
     Capabilities, CompletionRequest, LlmError, LlmProvider, Message, ResponseFormat, Role,
-    ThinkingEffort,
+    StreamDelta, ThinkingEffort,
 };
 
 use crate::prompts;
@@ -48,6 +48,10 @@ pub struct AgentTrace {
     pub latency_ms: u64,
     /// 模型返回的思考内容（若有）。
     pub reasoning: String,
+    /// 命中前缀缓存的 prompt token。
+    pub cache_hit_tokens: u32,
+    /// 未命中缓存的 prompt token。
+    pub cache_miss_tokens: u32,
 }
 
 impl AgentTrace {
@@ -58,6 +62,14 @@ impl AgentTrace {
             ..Default::default()
         }
     }
+}
+
+/// 流式思考观察者：模型每吐出一段 reasoning，就回调一次。
+///
+/// 引擎 / Tauri 命令实现它把内容实时推给界面；不实现时行为与以前完全一致。
+pub trait AgentObserver: Send + Sync {
+    /// `task` 是 Agent 键，`delta` 是本轮新增的思考文本。
+    fn on_reasoning(&self, task: &str, delta: &str);
 }
 
 /// Agent 运行上下文：把 Provider、模型与采样参数打包，并累积 trace。
@@ -74,6 +86,8 @@ pub struct AgentCtx<'a> {
     pub max_tokens: u32,
     /// 每个 Agent 的思考强度与提示词覆盖。
     pub profiles: AgentProfiles,
+    /// 流式思考观察者。
+    pub observer: Option<Arc<dyn AgentObserver>>,
     traces: Arc<Mutex<Vec<AgentTrace>>>,
 }
 
@@ -86,8 +100,15 @@ impl<'a> AgentCtx<'a> {
             temperature: 0.7,
             max_tokens: 4096,
             profiles: AgentProfiles::new(),
+            observer: None,
             traces: Arc::new(Mutex::new(Vec::new())),
         }
+    }
+
+    /// 挂上流式思考观察者。
+    pub fn with_observer(mut self, observer: Arc<dyn AgentObserver>) -> Self {
+        self.observer = Some(observer);
+        self
     }
 
     /// 挂上用户配置（设置页保存的每 Agent 思考强度与提示词）。
@@ -101,7 +122,7 @@ impl<'a> AgentCtx<'a> {
     }
 
     /// 用户自定义了就完整接管；否则用内置提示。结构化调用必须保留 JSON 约束。
-    fn resolve_system(&self, task: &str, builtin: &str, json: bool) -> String {
+    pub(crate) fn resolve_system(&self, task: &str, builtin: &str, json: bool) -> String {
         match self
             .profile(task)
             .map(|p| p.system_prompt.trim())
@@ -171,13 +192,15 @@ impl<'a> AgentCtx<'a> {
         schema: Value,
     ) -> Result<T, AgentError> {
         let base_system = self.resolve_system(task, system, true);
-        self.json_inner(
-            task,
-            base_system,
-            vec![Message::new(Role::User, user)],
-            schema,
-        )
-        .await
+        let (typed, _) = self
+            .json_raw(
+                task,
+                &base_system,
+                vec![Message::new(Role::User, user)],
+                schema,
+            )
+            .await?;
+        Ok(typed)
     }
 
     /// 多轮消息版本：供工具循环把「动作 → 观察」追加进对话后再请求。
@@ -190,6 +213,21 @@ impl<'a> AgentCtx<'a> {
         messages: Vec<Message>,
         schema: Value,
     ) -> Result<T, AgentError> {
+        let (typed, _) = self.json_raw(task, system, messages, schema).await?;
+        Ok(typed)
+    }
+
+    /// 与 [`Self::json_messages`] 相同，但额外返回模型最后一次原始输出。
+    ///
+    /// 追加式会话需要把 assistant 原文写回 transcript，下一次请求才能形成
+    /// 字节级稳定的前缀，命中服务商的 prefix cache。
+    pub async fn json_raw<T: DeserializeOwned>(
+        &self,
+        task: &str,
+        system: &str,
+        messages: Vec<Message>,
+        schema: Value,
+    ) -> Result<(T, String), AgentError> {
         self.json_inner(task, system.to_string(), messages, schema)
             .await
     }
@@ -200,7 +238,7 @@ impl<'a> AgentCtx<'a> {
         base_system: String,
         messages: Vec<Message>,
         schema: Value,
-    ) -> Result<T, AgentError> {
+    ) -> Result<(T, String), AgentError> {
         let caps = self.capabilities();
         let (system, response) = if caps.json_schema {
             (
@@ -233,7 +271,17 @@ impl<'a> AgentCtx<'a> {
         let req = JsonRequest::new(completion, schema);
 
         let started = Instant::now();
-        let result = complete_json(self.provider, req).await;
+        let observer = self.observer.clone();
+        let task_name = task.to_string();
+        let on_delta = move |delta: StreamDelta| {
+            if delta.reasoning.is_empty() {
+                return;
+            }
+            if let Some(observer) = &observer {
+                observer.on_reasoning(&task_name, &delta.reasoning);
+            }
+        };
+        let result = complete_json_streaming(self.provider, req, &on_delta).await;
         let latency_ms = started.elapsed().as_millis() as u64;
 
         match result {
@@ -242,6 +290,7 @@ impl<'a> AgentCtx<'a> {
                 // 「schema 通过但类型不匹配」，映射为 InvalidOutput。
                 let typed: T = serde_json::from_value(resp.value)
                     .map_err(|e| AgentError::InvalidOutput(format!("{task}: 反序列化失败: {e}")))?;
+                let raw = resp.raw;
                 let mut trace = AgentTrace::new(task, self.model);
                 trace.prompt_tokens = resp.usage.prompt_tokens;
                 trace.completion_tokens = resp.usage.completion_tokens;
@@ -249,8 +298,10 @@ impl<'a> AgentCtx<'a> {
                 trace.degraded = resp.degraded;
                 trace.latency_ms = latency_ms;
                 trace.reasoning = resp.reasoning;
+                trace.cache_hit_tokens = resp.cache_hit_tokens;
+                trace.cache_miss_tokens = resp.cache_miss_tokens;
                 self.push_trace(trace);
-                Ok(typed)
+                Ok((typed, raw))
             }
             Err(e) => Err(map_llm_error(task, e)),
         }
@@ -271,7 +322,17 @@ impl<'a> AgentCtx<'a> {
             thinking,
         };
         let started = Instant::now();
-        let resp = self.provider.complete(completion).await;
+        let observer = self.observer.clone();
+        let task_name = task.to_string();
+        let on_delta = move |delta: StreamDelta| {
+            if delta.reasoning.is_empty() {
+                return;
+            }
+            if let Some(observer) = &observer {
+                observer.on_reasoning(&task_name, &delta.reasoning);
+            }
+        };
+        let resp = self.provider.complete_stream(completion, &on_delta).await;
         let latency_ms = started.elapsed().as_millis() as u64;
         match resp {
             Ok(resp) => {
@@ -280,6 +341,8 @@ impl<'a> AgentCtx<'a> {
                 trace.completion_tokens = resp.usage.completion_tokens;
                 trace.latency_ms = latency_ms;
                 trace.reasoning = resp.reasoning.unwrap_or_default();
+                trace.cache_hit_tokens = resp.cache_hit_tokens;
+                trace.cache_miss_tokens = resp.cache_miss_tokens;
                 self.push_trace(trace);
                 Ok(resp.text)
             }

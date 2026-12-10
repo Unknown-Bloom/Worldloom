@@ -21,6 +21,7 @@
 
   $effect(() => {
     void lines.length;
+    void lines[lines.length - 1]?.detail.length;
     const node = box;
     if (!node) return;
     const raf = requestAnimationFrame(() => {
@@ -32,6 +33,8 @@
   const kinds: Record<string, string> = {
     thinking: '请求模型',
     reasoning: '推理',
+    reasoning_delta: '思考中',
+    cache: '缓存',
     thought: '思考',
     action: '动作',
     observation: '观察',

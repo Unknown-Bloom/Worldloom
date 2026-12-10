@@ -39,9 +39,12 @@ pub use archivist::{
 };
 pub use audit::{audit, AuditRequest};
 pub use baseline::{build_baseline, build_baseline_scoped, resolve_seed_entities, world_scope};
-pub use ctx::{AgentCtx, AgentProfile, AgentProfiles, AgentTrace};
+pub use ctx::{AgentCtx, AgentObserver, AgentProfile, AgentProfiles, AgentTrace};
 pub use fixtures::mock_fixtures;
-pub use import::{batch_chapters, extract_batch, plan_import, reconcile, split_chapters};
+pub use import::{
+    batch_chapters, extract_batch, extract_batch_in_session, plan_import, reconcile, split_chapters,
+    ExtractTranscript, DEFAULT_TRANSCRIPT_CHARS,
+};
 pub use judge::{judge, GateInput};
 pub use text_util::line_number;
 pub use tools::{

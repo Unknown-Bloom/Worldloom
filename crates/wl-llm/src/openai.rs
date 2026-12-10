@@ -14,7 +14,7 @@ use crate::error::LlmError;
 use crate::provider::LlmProvider;
 use crate::transport::{ReqwestTransport, Transport, TransportError};
 use crate::types::{
-    Capabilities, CompletionRequest, CompletionResponse, ResponseFormat, Role, Usage,
+    Capabilities, CompletionRequest, CompletionResponse, ResponseFormat, Role, StreamDelta, Usage,
 };
 
 /// OpenAI 兼容 Provider 配置。
@@ -36,6 +36,8 @@ pub struct OpenAiConfig {
     pub extra_headers: Vec<(String, String)>,
     /// 是否显式关闭思考模式（DeepSeek V4 默认开启，自检时必须关掉才能秒回）。
     pub disable_thinking: bool,
+    /// 是否用 SSE 流式请求（默认开）。关掉则改回一次性读取整包响应体。
+    pub stream: bool,
 }
 
 impl OpenAiConfig {
@@ -54,7 +56,18 @@ impl OpenAiConfig {
             default_model: default_model.into(),
             extra_headers: Vec::new(),
             disable_thinking: false,
+            stream: true,
         }
+    }
+
+    /// 开关流式（SSE）。
+    ///
+    /// 关掉后 `complete_stream` 退化为 [`OpenAiProvider::complete`]，只用于排查
+    /// 「某网关的 SSE 实现有问题」；10 章这种长响应必须开着，否则整包 body 容易在
+    /// 网关/读超时处被截断，表现为 `error decoding response body`。
+    pub fn with_streaming(mut self, on: bool) -> Self {
+        self.stream = on;
+        self
     }
 
     /// 关闭思考模式（`thinking: {"type":"disabled"}`）。
@@ -426,7 +439,7 @@ impl LlmProvider for OpenAiProvider {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             json_schema: true,
-            streaming: false,
+            streaming: true,
             max_context: 128_000,
         }
     }
@@ -518,6 +531,241 @@ impl LlmProvider for OpenAiProvider {
             }
         }
     }
+
+    /// 走 SSE 的流式补全。
+    ///
+    /// 之所以默认走流式：非流式要等整包 body 才能解析，10 章这种长度很容易在网关或
+    /// 读超时处被截断，而 `resp.text()` 的失败又被折成 `LlmError::Io`（不可重试），
+    /// 用户看到的就是一次就死的 `error decoding response body`。逐帧读既能让界面
+    /// 实时看到思考，也把「慢」和「断了」区分开。
+    async fn complete_stream(
+        &self,
+        req: CompletionRequest,
+        on_delta: &(dyn Fn(StreamDelta) + Send + Sync),
+    ) -> Result<CompletionResponse, LlmError> {
+        if !self.config.stream {
+            return self.complete(req).await;
+        }
+
+        let model = if req.model.is_empty() {
+            self.config.default_model.clone()
+        } else {
+            req.model.clone()
+        };
+        let url = self.endpoint();
+        let headers = self.headers();
+        let fallback_req = req.clone();
+        let mut body = self.build_body(&req, &model);
+        if let Some(obj) = body.as_object_mut() {
+            obj.insert("stream".into(), serde_json::json!(true));
+            // 不显式要 usage 的话，流式响应里根本不会带 token 用量，计费就瞎了。
+            obj.insert(
+                "stream_options".into(),
+                serde_json::json!({"include_usage": true}),
+            );
+        }
+        let timeout = Duration::from_secs(self.config.timeout_secs.max(1));
+        let max_retries = self.config.max_retries;
+
+        let mut transient_retries = 0u32; // 429 / 5xx 共用
+        let mut timeout_retries = 0u32; // 超时最多 1 次
+        let mut io_retries = 0u32; // 流中途断开最多 1 次
+
+        loop {
+            let started = Instant::now();
+            // 每轮从空累积：重试时若接着上一轮的半截内容往后拼，JSON 会断成两半。
+            let mut acc = StreamAccum::default();
+            let mut on_data = |data: &str| {
+                if let Some(delta) = acc.consume(data) {
+                    on_delta(delta);
+                }
+            };
+            let result = self
+                .transport
+                .post_sse(&url, &headers, &body, timeout, &mut on_data)
+                .await;
+
+            match result {
+                Ok(resp) if (200..300).contains(&resp.status) => {
+                    let latency = started.elapsed().as_millis() as u64;
+                    if resp.streamed {
+                        // 全是思考、没有正文也照样返回：合法性由契约层判定。
+                        return Ok(acc.into_response(&model, latency));
+                    }
+                    // Provider 忽略了 stream，回了整包 JSON。
+                    let text = resp.body.unwrap_or_default();
+                    return parse_completion(&text, &model, latency);
+                }
+                Ok(resp) => {
+                    let status = resp.status;
+                    let body = resp.body.unwrap_or_default();
+                    match status {
+                        401 | 403 => return Err(LlmError::Auth),
+                        429 => {
+                            if transient_retries < max_retries {
+                                let delay = self.backoff(transient_retries);
+                                transient_retries += 1;
+                                tracing::warn!(
+                                    attempt = transient_retries,
+                                    delay_ms = delay.as_millis() as u64,
+                                    "llm rate limited (stream), backing off"
+                                );
+                                tokio::time::sleep(delay).await;
+                                continue;
+                            }
+                            return Err(LlmError::RateLimited);
+                        }
+                        500..=599 => {
+                            if transient_retries < max_retries {
+                                let delay = self.backoff(transient_retries);
+                                transient_retries += 1;
+                                tracing::warn!(
+                                    status,
+                                    attempt = transient_retries,
+                                    delay_ms = delay.as_millis() as u64,
+                                    "llm server error (stream), backing off"
+                                );
+                                tokio::time::sleep(delay).await;
+                                continue;
+                            }
+                            return Err(LlmError::Http {
+                                status,
+                                body: truncate_chars(&body, 2000),
+                            });
+                        }
+                        _ => {
+                            // 有些兼容网关不认识 stream/stream_options，直接回 400。
+                            // 退回一次非流式请求，宁可慢也别让导入整批失败。
+                            if status == 400 {
+                                tracing::warn!(
+                                    body = %truncate_chars(&body, 400),
+                                    "llm stream rejected with 400, falling back to non-streaming"
+                                );
+                                return self.complete(fallback_req).await;
+                            }
+                            return Err(LlmError::Http {
+                                status,
+                                body: truncate_chars(&body, 2000),
+                            })
+                        }
+                    }
+                }
+                Err(TransportError::Timeout) => {
+                    if max_retries > 0 && timeout_retries < 1 {
+                        timeout_retries += 1;
+                        let delay = self.backoff(0);
+                        tracing::warn!(
+                            delay_ms = delay.as_millis() as u64,
+                            "llm stream timed out, retrying once"
+                        );
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    return Err(LlmError::Timeout);
+                }
+                Err(TransportError::Io(e)) => {
+                    // 流读到一半被掐时，已经回调出去的增量收不回来，但累积必须清零，
+                    // 否则重试成功后正文会变成「半截 + 完整」的两份。
+                    if max_retries > 0 && io_retries < 1 {
+                        io_retries += 1;
+                        let delay = self.backoff(0);
+                        tracing::warn!(
+                            error = %e,
+                            delay_ms = delay.as_millis() as u64,
+                            "llm stream interrupted, retrying once"
+                        );
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    tracing::warn!(error = %e, "llm stream io error");
+                    return Err(LlmError::Io(format!(
+                        "流式响应中断（已自动重试 {io_retries} 次）：{e}"
+                    )));
+                }
+            }
+        }
+    }
+}
+
+/// 流式响应的累积器。
+#[derive(Default)]
+struct StreamAccum {
+    content: String,
+    reasoning: String,
+    usage: Usage,
+    cache_hit_tokens: u32,
+    cache_miss_tokens: u32,
+    finish_reason: Option<String>,
+    model: Option<String>,
+}
+
+impl StreamAccum {
+    /// 消费一个 `data:` 载荷，返回需要回调的增量（无正文也无思考则返回 `None`）。
+    ///
+    /// 非法 JSON 直接跳过：网关偶尔会插一条心跳/错误说明，不值得因此中断整条流。
+    fn consume(&mut self, data: &str) -> Option<StreamDelta> {
+        let value: serde_json::Value = serde_json::from_str(data).ok()?;
+        if let Some(model) = value.get("model").and_then(|v| v.as_str()) {
+            self.model = Some(model.to_string());
+        }
+        if let Some(usage) = value.get("usage").filter(|v| v.is_object()) {
+            if let Some(tokens) = usage.get("prompt_tokens").and_then(|v| v.as_u64()) {
+                self.usage.prompt_tokens = tokens.min(u64::from(u32::MAX)) as u32;
+            }
+            if let Some(tokens) = usage.get("completion_tokens").and_then(|v| v.as_u64()) {
+                self.usage.completion_tokens = tokens.min(u64::from(u32::MAX)) as u32;
+            }
+            if let Some(tokens) = usage
+                .get("prompt_cache_hit_tokens")
+                .or_else(|| usage.pointer("/prompt_tokens_details/cached_tokens"))
+                .and_then(|v| v.as_u64())
+            {
+                self.cache_hit_tokens = tokens.min(u64::from(u32::MAX)) as u32;
+            }
+            if let Some(tokens) = usage
+                .get("prompt_cache_miss_tokens")
+                .and_then(|v| v.as_u64())
+            {
+                self.cache_miss_tokens = tokens.min(u64::from(u32::MAX)) as u32;
+            }
+        }
+        if let Some(reason) = value
+            .pointer("/choices/0/finish_reason")
+            .and_then(|v| v.as_str())
+        {
+            self.finish_reason = Some(reason.to_string());
+        }
+
+        let delta = value.pointer("/choices/0/delta")?;
+        let content = delta.get("content").and_then(|v| v.as_str()).unwrap_or("");
+        let reasoning = delta
+            .get("reasoning_content")
+            .and_then(|v| v.as_str())
+            .or_else(|| delta.get("reasoning").and_then(|v| v.as_str()))
+            .unwrap_or("");
+        if content.is_empty() && reasoning.is_empty() {
+            return None;
+        }
+        self.content.push_str(content);
+        self.reasoning.push_str(reasoning);
+        Some(StreamDelta {
+            reasoning: reasoning.to_string(),
+            content: content.to_string(),
+        })
+    }
+
+    fn into_response(self, fallback_model: &str, latency_ms: u64) -> CompletionResponse {
+        CompletionResponse {
+            text: self.content,
+            model: self.model.unwrap_or_else(|| fallback_model.to_string()),
+            usage: self.usage,
+            finish_reason: self.finish_reason,
+            reasoning: (!self.reasoning.is_empty()).then_some(self.reasoning),
+            cache_hit_tokens: self.cache_hit_tokens,
+            cache_miss_tokens: self.cache_miss_tokens,
+            latency_ms,
+        }
+    }
 }
 
 /// 解析 OpenAI 兼容响应体为 [`CompletionResponse`]。
@@ -554,6 +802,15 @@ fn parse_completion(
         .and_then(|v| v.as_str())
         .map(str::to_string);
     let reasoning = extract_reasoning(&value);
+    let cache_hit_tokens = value
+        .pointer("/usage/prompt_cache_hit_tokens")
+        .or_else(|| value.pointer("/usage/prompt_tokens_details/cached_tokens"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0) as u32;
+    let cache_miss_tokens = value
+        .pointer("/usage/prompt_cache_miss_tokens")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0) as u32;
     let model = value
         .get("model")
         .and_then(|v| v.as_str())
@@ -566,6 +823,8 @@ fn parse_completion(
         usage,
         finish_reason,
         reasoning,
+        cache_hit_tokens,
+        cache_miss_tokens,
         latency_ms,
     })
 }
@@ -885,5 +1144,96 @@ mod tests {
         assert_eq!(resp.usage.prompt_tokens, 3);
         assert_eq!(resp.usage.completion_tokens, 2);
         assert_eq!(resp.finish_reason.as_deref(), Some("stop"));
+    }
+
+    /// 本地 TCP 假服务端：两段 `data:`（思考 + 正文）+ usage + `[DONE]`。
+    ///
+    /// 故意把每帧从中间切成两次 write，验证「帧边界/多字节字符跨 read」也能拼回来。
+    async fn serve_sse() -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("应当有连接进来");
+            let mut buf = vec![0u8; 8192];
+            let _ = sock.read(&mut buf).await;
+            sock.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+            let frames = [
+                "data: {\"model\":\"m\",\"choices\":[{\"delta\":{\"reasoning_content\":\"先想\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"你\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"好\"},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":7,\"prompt_cache_hit_tokens\":2,\"prompt_cache_miss_tokens\":3}}\n\n",
+                "data: [DONE]\n\n",
+            ];
+            for frame in frames {
+                let bytes = frame.as_bytes();
+                let split = bytes.len() / 2;
+                for part in [&bytes[..split], &bytes[split..]] {
+                    sock.write_all(part).await.unwrap();
+                    sock.flush().await.unwrap();
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }
+        });
+        (format!("http://{addr}/v1"), handle)
+    }
+
+    #[tokio::test]
+    async fn complete_stream_emits_deltas_and_collects_usage() {
+        let (base_url, server) = serve_sse().await;
+        let mut p = OpenAiProvider::new(OpenAiConfig::new(base_url, "k", "m"));
+        p.set_retry_base_ms(1);
+
+        let seen: Mutex<Vec<StreamDelta>> = Mutex::new(Vec::new());
+        let on_delta = |d: StreamDelta| seen.lock().unwrap().push(d);
+
+        let resp = p.complete_stream(req(), &on_delta).await.unwrap();
+
+        assert_eq!(resp.text, "你好");
+        assert_eq!(resp.reasoning.as_deref(), Some("先想"));
+        assert_eq!(resp.finish_reason.as_deref(), Some("stop"));
+        assert_eq!(resp.usage.prompt_tokens, 5);
+        assert_eq!(resp.usage.completion_tokens, 7);
+        assert_eq!(resp.cache_hit_tokens, 2);
+        assert_eq!(resp.cache_miss_tokens, 3);
+        assert_eq!(resp.model, "m");
+
+        server.await.unwrap();
+
+        let seen = seen.lock().unwrap();
+        assert!(
+            seen.iter().any(|d| d.reasoning == "先想"),
+            "思考增量应实时回调，实际：{seen:?}"
+        );
+        let text: String = seen.iter().map(|d| d.content.as_str()).collect();
+        assert_eq!(text, "你好", "正文增量应按序拼成完整回复");
+    }
+
+    /// Provider 无视 `stream: true` 回了整包 JSON 时，要走普通解析而不是当空流。
+    #[tokio::test]
+    async fn stream_falls_back_to_plain_json_body() {
+        let (p, transport) = provider_with(vec![Ok(200)]);
+        let resp = p.complete_stream(req(), &|_| {}).await.unwrap();
+        assert_eq!(resp.text, "ok");
+        assert_eq!(transport.calls(), 1);
+    }
+
+    /// 关掉流式后直接走 `complete`，不应触碰 SSE 通道。
+    #[tokio::test]
+    async fn streaming_can_be_disabled() {
+        let transport = ScriptedTransport::new(vec![Ok(200)]);
+        let dyn_transport: Arc<dyn Transport> = transport.clone();
+        let p = OpenAiProvider::with_transport(
+            OpenAiConfig::new("http://localhost:1234/v1", "k", "m").with_streaming(false),
+            dyn_transport,
+        );
+        let resp = p.complete_stream(req(), &|_| {}).await.unwrap();
+        assert_eq!(resp.text, "ok");
+        assert_eq!(transport.calls(), 1);
     }
 }

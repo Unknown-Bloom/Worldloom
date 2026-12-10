@@ -47,6 +47,8 @@ impl LlmProvider for FlakyProvider {
             },
             finish_reason: Some("stop".into()),
             reasoning: Some("先看这一批里有哪些人和事。".into()),
+            cache_hit_tokens: 0,
+            cache_miss_tokens: 0,
             latency_ms: 1,
         })
     }
@@ -150,7 +152,11 @@ async fn network_failure_keeps_finished_batches_and_resumes() {
     let second = run(&db, &provider, checkpoint.clone(), thoughts.clone())
         .await
         .expect("第二次运行应能续跑");
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 4, "只该补跑后两批");
+    assert_eq!(
+        provider.calls.load(Ordering::SeqCst),
+        3,
+        "只该补跑未完成的第 2 批"
+    );
     assert!(
         second.warnings.iter().any(|w| w.contains("从中断处继续")),
         "报告里要告诉用户复用了断点：{:?}",
@@ -164,7 +170,7 @@ async fn network_failure_keeps_finished_batches_and_resumes() {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .len()
-            >= 3,
+            >= 2,
         "思考过程应通过 Thought 事件到达界面"
     );
     let _ = std::fs::remove_dir_all(&dir);

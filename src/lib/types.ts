@@ -374,6 +374,10 @@ export interface ImportReport {
   factsAdded: number;
   hooksFound: number;
   costCny: number;
+  /** 命中前缀缓存的 prompt token 数（DeepSeek prompt_cache_hit_tokens）。 */
+  cacheHitTokens?: number;
+  /** 未命中缓存的 prompt token 数。 */
+  cacheMissTokens?: number;
   warnings?: string[];
 }
 

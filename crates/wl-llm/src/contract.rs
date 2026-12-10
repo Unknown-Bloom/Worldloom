@@ -444,6 +444,10 @@ pub struct JsonResponse {
     pub degraded: bool,
     /// 各次尝试里模型返回的思考内容（已拼接）。
     pub reasoning: String,
+    /// 各次尝试累计命中的 prompt 缓存 token。
+    pub cache_hit_tokens: u32,
+    /// 各次尝试累计未命中的 prompt token。
+    pub cache_miss_tokens: u32,
 }
 
 /// 执行带 schema 校验与自愈的补全。
@@ -453,6 +457,15 @@ pub struct JsonResponse {
 pub async fn complete_json(
     provider: &dyn LlmProvider,
     req: JsonRequest,
+) -> Result<JsonResponse, LlmError> {
+    complete_json_streaming(provider, req, &|_| {}).await
+}
+
+/// 与 [`complete_json`] 相同，但把流式 reasoning/content 增量实时回调出去。
+pub async fn complete_json_streaming(
+    provider: &dyn LlmProvider,
+    req: JsonRequest,
+    on_delta: &(dyn Fn(crate::types::StreamDelta) + Send + Sync),
 ) -> Result<JsonResponse, LlmError> {
     if let ResponseFormat::JsonSchema { .. } = req.completion.response {
         if !provider.capabilities().json_schema {
@@ -470,15 +483,21 @@ pub async fn complete_json(
     let attempts = req.max_repairs.saturating_add(1);
     let mut last_raw = String::new();
     let mut reasoning = String::new();
+    let mut cache_hit_tokens = 0u32;
+    let mut cache_miss_tokens = 0u32;
 
     for attempt in 0..attempts {
-        let response = provider.complete(completion.clone()).await?;
+        let response = provider
+            .complete_stream(completion.clone(), on_delta)
+            .await?;
         usage.prompt_tokens = usage
             .prompt_tokens
             .saturating_add(response.usage.prompt_tokens);
         usage.completion_tokens = usage
             .completion_tokens
             .saturating_add(response.usage.completion_tokens);
+        cache_hit_tokens = cache_hit_tokens.saturating_add(response.cache_hit_tokens);
+        cache_miss_tokens = cache_miss_tokens.saturating_add(response.cache_miss_tokens);
         if let Some(thought) = response.reasoning.as_deref().filter(|s| !s.trim().is_empty()) {
             if !reasoning.is_empty() {
                 reasoning.push_str("\n\n");
@@ -496,6 +515,8 @@ pub async fn complete_json(
                     repairs,
                     degraded: false,
                     reasoning,
+                    cache_hit_tokens,
+                    cache_miss_tokens,
                 })
             }
             Err(errors) => {
@@ -524,6 +545,8 @@ pub async fn complete_json(
                     repairs,
                     degraded: true,
                     reasoning,
+                    cache_hit_tokens,
+                    cache_miss_tokens,
                 });
             }
         }
@@ -777,6 +800,8 @@ mod tests {
                 },
                 finish_reason: Some("stop".into()),
                 reasoning: None,
+                cache_hit_tokens: 0,
+                cache_miss_tokens: 0,
                 latency_ms: 0,
             })
         }

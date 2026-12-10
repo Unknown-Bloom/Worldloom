@@ -22,8 +22,8 @@ mod transport;
 pub mod types;
 
 pub use contract::{
-    complete_json, complete_typed, ensure_no_trailing, extract_json_block, validate, JsonRequest,
-    JsonResponse, SchemaError, DEFAULT_MAX_REPAIRS,
+    complete_json, complete_json_streaming, complete_typed, ensure_no_trailing, extract_json_block,
+    validate, JsonRequest, JsonResponse, SchemaError, DEFAULT_MAX_REPAIRS,
 };
 pub use error::LlmError;
 pub use mock::{MockConfig, MockProvider};
@@ -35,7 +35,7 @@ pub use pricing::{cost_cny, price_for, Price};
 pub use provider::LlmProvider;
 pub use types::{
     Capabilities, CompletionRequest, CompletionResponse, Message, ResponseFormat, Role,
-    ThinkingEffort, Usage,
+    StreamDelta, ThinkingEffort, Usage,
 };
 
 #[cfg(test)]
@@ -62,6 +62,8 @@ mod tests {
             },
             finish_reason: Some("stop".into()),
             reasoning: Some("think".into()),
+            cache_hit_tokens: 0,
+            cache_miss_tokens: 0,
             latency_ms: 12,
         };
         let json = serde_json::to_string(&resp).unwrap();

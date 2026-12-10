@@ -1,11 +1,128 @@
 //! 导入（入口 B）的 Agent 侧：分批抽取、设定对齐、分批器。
 
+use wl_llm::{Message, Role};
+
 use crate::ctx::AgentCtx;
 use crate::prompts;
 use crate::schema;
 use crate::tools::{run_tool_loop, TextWindow, ToolObserver};
 use crate::types::{ChapterSplitOutput, ImportOutput, ImportPlanOutput, ReconcileOutput};
 use crate::AgentError;
+
+/// 追加式抽取会话的默认字符预算。超过后丢掉最早的批次对，保留设定根消息与最近上下文。
+pub const DEFAULT_TRANSCRIPT_CHARS: usize = 120_000;
+
+/// 导入抽取的追加式会话。
+///
+/// 反直觉但关键：每批请求都必须包含上一批的完整原文与模型输出。这样下一次请求的
+/// messages 是上一次的**字节级前缀扩展**，DeepSeek 等 provider 的 prefix cache
+/// 才能命中；如果每批都独立组装，只有 system + 设定集能命中，命中率会非常低。
+pub struct ExtractTranscript {
+    /// 已提交的消息流。第一条永远是稳定的任务/设定根消息。
+    pub messages: Vec<Message>,
+    /// 字符预算；超过后从最老的批次对开始丢弃。
+    pub max_chars: usize,
+}
+
+impl ExtractTranscript {
+    /// 新建会话。`settings` 会进入永远不丢的根消息。
+    pub fn new(settings: &str, max_chars: usize) -> Self {
+        let root = if settings.trim().is_empty() {
+            "你是旧稿逆向工程师。接下来会分批给你正文；只抽取文本里确实出现的信息，\
+             已在前几批出现过的实体沿用原名，不要重复创建。"
+                .to_string()
+        } else {
+            format!(
+                "【设定文档（canon）】\n{settings}\n\n\
+                 你是旧稿逆向工程师。接下来会分批给你正文；只抽取文本里确实出现的信息，\
+                 已在前几批出现过的实体沿用原名，不要重复创建。"
+            )
+        };
+        Self {
+            messages: vec![Message::new(Role::User, root)],
+            max_chars: max_chars.max(20_000),
+        }
+    }
+
+    /// 从断点恢复。空消息流按新会话处理。
+    pub fn from_messages(messages: Vec<Message>, max_chars: usize) -> Self {
+        if messages.is_empty() {
+            Self::new("", max_chars)
+        } else {
+            Self {
+                messages,
+                max_chars: max_chars.max(20_000),
+            }
+        }
+    }
+
+    /// 当前消息流总字符数。
+    pub fn chars(&self) -> usize {
+        self.messages
+            .iter()
+            .map(|m| m.content.chars().count())
+            .sum()
+    }
+
+    /// 在加入下一批前做上下文压缩：保留根消息与最近的批次对。
+    fn compact_for(&mut self, next_chars: usize) {
+        while self.messages.len() > 3 && self.chars() + next_chars > self.max_chars {
+            // messages[0] 是根消息；[1] 是旧批次 user，[2] 是旧批次 assistant。
+            self.messages.drain(1..=2);
+        }
+    }
+
+    /// 构造下一批的 user 消息（不写入消息流，成功后才提交）。
+    pub fn batch_user(&mut self, batch: &[(i32, String)]) -> Message {
+        let first = self.messages.len() == 1;
+        let mut user = String::new();
+        if first {
+            user.push_str("【待抽取正文】\n");
+        } else {
+            user.push_str(
+                "【下一批正文】\n请继续抽取；已在前几批出现过的实体沿用原名，不要重复创建。\n",
+            );
+        }
+        for (_, text) in batch {
+            user.push_str(text);
+            user.push_str("\n\n");
+        }
+        self.compact_for(user.chars().count());
+        Message::new(Role::User, user)
+    }
+
+    /// 提交一批成功结果：追加 user + assistant 原文，形成下次请求的稳定前缀。
+    pub fn commit(&mut self, user: Message, assistant_raw: String) {
+        self.messages.push(user);
+        self.messages.push(Message::new(Role::Assistant, assistant_raw));
+    }
+}
+
+/// 在追加式会话里抽取一批章节。
+pub async fn extract_batch_in_session(
+    ctx: &AgentCtx<'_>,
+    transcript: &mut ExtractTranscript,
+    batch: &[(i32, String)],
+) -> Result<ImportOutput, AgentError> {
+    let system = ctx.resolve_system(
+        "import_extract",
+        &prompts::system("import_extract"),
+        true,
+    );
+    let user = transcript.batch_user(batch);
+    let mut messages = transcript.messages.clone();
+    messages.push(user.clone());
+    let (out, raw) = ctx
+        .json_raw(
+            "import_extract",
+            &system,
+            messages,
+            schema::import_extract(),
+        )
+        .await?;
+    transcript.commit(user, raw);
+    Ok(out)
+}
 
 /// 让 Agent 用工具阅读全文、自己决定章节边界。
 ///

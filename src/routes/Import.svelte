@@ -148,11 +148,25 @@
     unlistenPlanThought?.();
     try {
       unlistenPlanThought = await listen<ThoughtPayload>('import://thought', (payload) => {
-        planThoughts = [...planThoughts.slice(-249), payload];
+        planThoughts = appendThought(planThoughts, payload);
       });
     } catch {
       /* 浏览器演示模式没有事件通道，忽略即可 */
     }
+  }
+
+  /** 连续 reasoning_delta 合并成一条，避免每个 token 刷一行。 */
+  function appendThought(list: ThoughtPayload[], payload: ThoughtPayload): ThoughtPayload[] {
+    if (payload.kind === 'reasoning_delta') {
+      const last = list[list.length - 1];
+      if (last && last.kind === 'reasoning_delta' && last.agent === payload.agent) {
+        return [
+          ...list.slice(0, -1),
+          { ...last, ts: payload.ts, detail: last.detail + payload.detail }
+        ];
+      }
+    }
+    return [...list.slice(-299), payload];
   }
 
   async function boot(): Promise<void> {
@@ -381,7 +395,7 @@
     unlistenJobThought?.();
     unlistenJobThought = await listen<ThoughtPayload>('job://thought', (payload) => {
       if (jobId && payload.jobId !== jobId) return;
-      runThoughts = [...runThoughts.slice(-299), payload];
+      runThoughts = appendThought(runThoughts, payload);
       lastRunActivity = Date.now();
     });
 

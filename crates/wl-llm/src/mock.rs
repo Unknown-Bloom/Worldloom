@@ -108,6 +108,8 @@ impl LlmProvider for MockProvider {
             usage,
             finish_reason: Some("stop".to_string()),
             reasoning: None,
+            cache_hit_tokens: 0,
+            cache_miss_tokens: 0,
             latency_ms: self.config.latency_ms,
         })
     }

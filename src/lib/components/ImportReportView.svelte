@@ -28,7 +28,13 @@
       <span class="eyebrow">ALIGNMENT</span>
       <h2 class="report-title">对齐报告</h2>
     </div>
-    <p class="report-cost">本次抽取花费 {fmtCny(report.costCny)}</p>
+    <p class="report-cost">
+      本次抽取花费 {fmtCny(report.costCny)}
+      {#if (report.cacheHitTokens ?? 0) + (report.cacheMissTokens ?? 0) > 0}
+        · 缓存命中 {fmtNum(report.cacheHitTokens ?? 0)} /
+        {fmtNum((report.cacheHitTokens ?? 0) + (report.cacheMissTokens ?? 0))} 输入 tokens
+      {/if}
+    </p>
   </header>
 
   {#if report.warnings?.length}

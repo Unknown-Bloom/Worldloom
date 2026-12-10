@@ -317,8 +317,7 @@ async fn chapter_split_runs_tool_loop_and_finishes() {
 }
 
 #[tokio::test]
-async fn chapter_split_can_read_before_finishing() {
-    let mut fixtures = HashMap::new();
+async fn chapter_split_can_read_before_finishing() {    let mut fixtures = HashMap::new();
     fixtures.insert(
         "chapter_split".to_string(),
         vec![
@@ -339,4 +338,78 @@ async fn chapter_split_can_read_before_finishing() {
     assert_eq!(out.chapters.len(), 1);
     assert_eq!(out.chapters[0].start_line, 3);
     assert_eq!(ctx.traces().len(), 2, "两轮调用都要留下 trace");
+}
+
+/// dsh 式缓存的核心：下一批请求必须以上一批请求为字节级前缀。
+#[tokio::test]
+async fn extract_transcript_is_append_only_for_prefix_cache() {
+    struct Recording {
+        calls: std::sync::Mutex<Vec<Vec<wl_llm::Message>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl wl_llm::LlmProvider for Recording {
+        fn name(&self) -> &str {
+            "recording"
+        }
+        fn capabilities(&self) -> wl_llm::Capabilities {
+            wl_llm::Capabilities {
+                json_schema: false,
+                streaming: false,
+                max_context: 128_000,
+            }
+        }
+        async fn complete(
+            &self,
+            req: wl_llm::CompletionRequest,
+        ) -> Result<wl_llm::CompletionResponse, wl_llm::LlmError> {
+            self.calls
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(req.messages.clone());
+            Ok(wl_llm::CompletionResponse {
+                text: r#"{"entities":[],"facts":[],"relations":[],"hooks":[]}"#.into(),
+                model: "recording".into(),
+                usage: wl_llm::Usage {
+                    prompt_tokens: 10,
+                    completion_tokens: 5,
+                },
+                finish_reason: Some("stop".into()),
+                reasoning: Some("thinking".into()),
+                cache_hit_tokens: 0,
+                cache_miss_tokens: 0,
+                latency_ms: 1,
+            })
+        }
+    }
+
+    let provider = Recording {
+        calls: std::sync::Mutex::new(Vec::new()),
+    };
+    let ctx = AgentCtx::new(&provider, "recording");
+    let mut transcript = ExtractTranscript::new("设定 canon", DEFAULT_TRANSCRIPT_CHARS);
+    extract_batch_in_session(&ctx, &mut transcript, &[(1, "第一段".into())])
+        .await
+        .unwrap();
+    extract_batch_in_session(&ctx, &mut transcript, &[(2, "第二段".into())])
+        .await
+        .unwrap();
+
+    let calls = provider
+        .calls
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    assert_eq!(calls.len(), 2);
+    let first = &calls[0];
+    let second = &calls[1];
+    assert_eq!(
+        &second[..first.len()],
+        &first[..],
+        "第二批请求必须以第一批为前缀"
+    );
+    assert_eq!(second[first.len()].role, wl_llm::Role::Assistant);
+    assert!(second
+        .last()
+        .is_some_and(|m| m.content.contains("第二段")));
+    assert_eq!(transcript.messages.len(), 5, "根消息 + 两批 user/assistant");
 }

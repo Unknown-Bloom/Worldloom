@@ -14,7 +14,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
@@ -92,9 +93,76 @@ fn tool_observer(app: &AppHandle, agent: &str, show_thinking: bool) -> ToolObser
     })
 }
 
+/// 把规划/切章阶段的流式 reasoning 节流后推到导入页。
+struct PlanObserver {
+    app: AppHandle,
+    show_thinking: bool,
+    buffer: Mutex<(String, String, Instant)>, // (task, text, last_flush)
+}
+
+impl PlanObserver {
+    fn new(app: AppHandle, show_thinking: bool) -> Self {
+        Self {
+            app,
+            show_thinking,
+            buffer: Mutex::new((String::new(), String::new(), Instant::now())),
+        }
+    }
+
+    fn flush(&self) {
+        let (task, text) = {
+            let mut guard = self.buffer.lock().unwrap_or_else(|e| e.into_inner());
+            let text = std::mem::take(&mut guard.1);
+            guard.2 = Instant::now();
+            (guard.0.clone(), text)
+        };
+        if text.is_empty() {
+            return;
+        }
+        let agent = wl_agents::prompts::meta(&task)
+            .map(|m| m.name)
+            .unwrap_or(task.as_str());
+        let stage = if task == "chapter_split" { "split" } else { "plan" };
+        emit_thought(
+            &self.app,
+            "plan",
+            agent,
+            stage,
+            "reasoning_delta",
+            0,
+            "思考中",
+            &text,
+        );
+    }
+}
+
+impl wl_agents::AgentObserver for PlanObserver {
+    fn on_reasoning(&self, task: &str, delta: &str) {
+        if !self.show_thinking || delta.is_empty() {
+            return;
+        }
+        let should_flush;
+        {
+            let mut guard = self.buffer.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.0 != task {
+                // 切换 Agent：先把上一位的尾巴发出去。
+                drop(guard);
+                self.flush();
+                guard = self.buffer.lock().unwrap_or_else(|e| e.into_inner());
+                guard.0 = task.to_string();
+            }
+            guard.1.push_str(delta);
+            should_flush = guard.1.chars().count() >= 200
+                || guard.2.elapsed() >= Duration::from_millis(400);
+        }
+        if should_flush {
+            self.flush();
+        }
+    }
+}
+
 /// 在模型调用期间定时发心跳，避免界面以为卡死。
-fn spawn_heartbeat(
-    app: &AppHandle,
+fn spawn_heartbeat(    app: &AppHandle,
     scope: &str,
     agent: &str,
     stage: &str,
@@ -470,8 +538,10 @@ pub async fn import_plan(
         } else {
             match crate::providers::build(&settings) {
                 Ok(provider) => {
+                    let plan_observer = Arc::new(PlanObserver::new(app.clone(), show_thinking));
                     let mut ctx = AgentCtx::new(provider.as_ref(), &settings.provider.model)
-                        .with_profiles(settings.import_profiles());
+                        .with_profiles(settings.import_profiles())
+                        .with_observer(plan_observer.clone());
                     ctx.temperature = 0.2;
                     ctx.max_tokens = settings.import.max_output_tokens.max(512);
                     emit_thought(
@@ -493,6 +563,7 @@ pub async fn import_plan(
                     );
                     let planned = wl_agents::plan_import(&ctx, &build_brief(&cached), &hint).await;
                     stop.store(true, Ordering::SeqCst);
+                    plan_observer.flush();
                     match planned {
                         Ok(out) => {
                             used_agent = true;
@@ -556,6 +627,7 @@ pub async fn import_plan(
                             &mut warnings,
                         )
                         .await;
+                        plan_observer.flush();
                     }
                 }
                 Err(e) => warnings.push(format!("Agent 规划不可用（{e}），已按本地规则整理")),
@@ -2028,6 +2100,8 @@ fn frontend_report(
         "factsAdded": report.facts,
         "hooksFound": report.hooks,
         "costCny": report.cost_cny,
+        "cacheHitTokens": report.cache_hit_tokens,
+        "cacheMissTokens": report.cache_miss_tokens,
         "warnings": report.warnings,
     })
 }
