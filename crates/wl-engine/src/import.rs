@@ -120,18 +120,18 @@ async fn persist_checkpoint(path: &Path, checkpoint: &ImportCheckpoint) -> std::
     tokio::fs::rename(&tmp, path).await
 }
 
-/// 等待一次抽取调用，期间每 5 秒发一次进度心跳。
+/// 等待一次抽取调用，期间每 5 秒发一次心跳。
 ///
 /// 这是给「卡死还是正在生成」一个可见答案：只要模型还在跑，消息里的秒数就会走；
 /// 真正的网络错误会在 `select!` 的 future 分支立刻返回。
-#[allow(clippy::too_many_arguments)]
+///
+/// 心跳用独立的 `Heartbeat` 事件而不是 `Progress`：后者会推进进度条并重置界面上的
+/// 「最后活动」倒计时，让用户误以为一直在动。
 async fn extract_with_heartbeat(
     ctx: &AgentCtx<'_>,
     batch: &[(i32, String)],
     settings: Option<&str>,
     sink: &Arc<dyn EventSink>,
-    cost: f64,
-    progress: f32,
     label: String,
 ) -> Result<ImportOutput, wl_agents::AgentError> {
     let future = wl_agents::extract_batch(ctx, batch, settings);
@@ -143,11 +143,11 @@ async fn extract_with_heartbeat(
         tokio::select! {
             result = &mut future => return result,
             _ = ticker.tick() => {
-                sink.emit(EngineEvent::Progress {
+                let elapsed_secs = started.elapsed().as_secs();
+                sink.emit(EngineEvent::Heartbeat {
                     stage: "extract".into(),
-                    progress,
-                    message: format!("{label}：模型仍在生成（已 {}s）", started.elapsed().as_secs()),
-                    cost_cny: cost,
+                    message: format!("{label}：模型仍在生成（已 {elapsed_secs}s）"),
+                    elapsed_secs,
                 });
             }
         }
@@ -172,6 +172,17 @@ pub async fn run_import(
     let mut cost = 0.0f64;
     let mut degraded = 0usize;
     let mut warnings: Vec<String> = Vec::new();
+    // 本轮是否收到过非空 reasoning；用来在首轮结束后判断模型是否支持思考。
+    let mut reasoning_seen = false;
+    let mut reasoning_notice_sent = false;
+
+    // 让界面立刻从「整理章节与设定」进入抽取阶段，而不是长时间停在旧状态。
+    deps.sink.emit(EngineEvent::Progress {
+        stage: "extract".into(),
+        progress: 0.0,
+        message: "准备第一批：检查断点与章节".into(),
+        cost_cny: cost,
+    });
 
     let pairs: Vec<(i32, String)> = opts
         .chapters
@@ -234,13 +245,22 @@ pub async fn run_import(
             message: format!("抽取第 {} 批（{} 章）", i + 1, batch.len()),
             cost_cny: cost,
         });
+        // 不受 show_thinking 影响：先给界面留一条记录，reasoning 返回后再补详情。
+        deps.sink.emit(EngineEvent::Thought {
+            agent: "ImportExtract".into(),
+            stage: "extract".into(),
+            kind: "thinking".into(),
+            title: format!("开始抽取第 {} 批", i + 1),
+            detail: format!(
+                "{} 章；模型正在阅读，返回后会显示 reasoning",
+                batch.len()
+            ),
+        });
         let out = match extract_with_heartbeat(
             &ctx,
             batch,
             settings,
             &deps.sink,
-            cost,
-            (i as f32 / total as f32) * 0.8,
             format!("抽取第 {} 批", i + 1),
         )
         .await
@@ -257,8 +277,6 @@ pub async fn run_import(
                         &[(*idx, text.clone())],
                         settings,
                         &deps.sink,
-                        cost,
-                        (i as f32 / total as f32) * 0.8,
                         format!("逐章重试第 {idx} 章"),
                     )
                     .await
@@ -293,6 +311,9 @@ pub async fn run_import(
             if t.degraded {
                 degraded += 1;
             }
+            if !t.reasoning.trim().is_empty() {
+                reasoning_seen = true;
+            }
             emit_thought(&deps, &opts, &t, "extract");
             let _ = deps.db.log_run(&AgentRun {
                 id: format!("run_{}", uuid::Uuid::new_v4().simple()),
@@ -315,6 +336,18 @@ pub async fn run_import(
                 action: format!("第 {} 批抽取完成", i + 1),
                 tokens: t.prompt_tokens + t.completion_tokens,
                 ms: t.latency_ms,
+            });
+        }
+
+        // 首轮跑完还没有任何 reasoning：提示一次「模型可能不支持思考」，别每批都刷。
+        if opts.show_thinking && !reasoning_seen && !reasoning_notice_sent && i == resumed_batches {
+            reasoning_notice_sent = true;
+            deps.sink.emit(EngineEvent::Thought {
+                agent: "ImportExtract".into(),
+                stage: "extract".into(),
+                kind: "notice".into(),
+                title: "当前模型没有返回思考内容".into(),
+                detail: "服务端没有返回 reasoning_content；可能该模型不支持思考。可换用 DeepSeek reasoner / V4 等支持思考的模型。".into(),
             });
         }
 

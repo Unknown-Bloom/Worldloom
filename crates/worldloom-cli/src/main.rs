@@ -61,6 +61,15 @@ impl EventSink for CliSink {
                     );
                 }
             }
+            EngineEvent::Heartbeat {
+                stage,
+                message,
+                elapsed_secs,
+            } => {
+                if !self.quiet {
+                    println!("  ~ [{stage}] {message}（{elapsed_secs}s）");
+                }
+            }
             EngineEvent::ChapterCreated { chapter_id, idx } => {
                 println!("  ✓ 第 {idx} 章完成（{chapter_id}）");
             }

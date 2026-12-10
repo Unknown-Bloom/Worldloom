@@ -613,12 +613,12 @@
       <div class="field">
         <label for="import-thinking">导入思考强度</label>
         <select id="import-thinking" class="input" bind:value={settings.import.thinking}>
-          <option value="">跟随各 Agent 设置</option>
+          <option value="auto">跟随各 Agent 设置</option>
           {#each thinkingOptions as option (option.value)}
             <option value={option.value}>{option.label} · {option.hint}</option>
           {/each}
         </select>
-        <span class="hint">对 Librarian / Editor / ImportExtract / Reconcile 生效；留空则用各 Agent 自己的强度。</span>
+        <span class="hint">选 auto 时跟随各 Agent 自己的强度；其它选项会统一覆盖 Librarian / Editor / ImportExtract / Reconcile。</span>
       </div>
 
       <div class="field">

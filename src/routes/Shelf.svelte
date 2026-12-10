@@ -282,7 +282,6 @@
         class="textarea"
         bind:value={form.premise}
         rows="3"
-        maxlength="160"
         placeholder="可留空；导入时会由 Agent 从正文里总结。"
       ></textarea>
     </div>

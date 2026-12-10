@@ -26,6 +26,12 @@ pub enum EngineEvent {
         message: String,
         cost_cny: f64,
     },
+    /// 模型仍在生成的心跳。单独成事件，避免界面把「最后活动」倒计时当作进度重置。
+    Heartbeat {
+        stage: String,
+        message: String,
+        elapsed_secs: u64,
+    },
     ChapterCreated {
         chapter_id: String,
         idx: i32,

@@ -237,8 +237,8 @@ export interface ImportConfig {
   maxSplitFiles: number;
   /** 是否显示 Agent 的思考过程（reasoning）与工具动作。 */
   showThinking: boolean;
-  /** 导入链路统一的思考强度；空串表示跟随各 Agent 设置。 */
-  thinking: ThinkingEffort | '';
+  /** 导入链路统一的思考强度；auto 表示跟随各 Agent 设置。 */
+  thinking: ThinkingEffort | '' | 'auto';
 }
 
 export interface Settings {
@@ -418,6 +418,14 @@ export interface JobProgressPayload {
   progress: number;
   message: string;
   costCny: number;
+}
+
+/** 后端心跳：模型仍在生成，不代表有新内容。 */
+export interface JobHeartbeatPayload {
+  jobId: string;
+  stage: string;
+  message: string;
+  elapsedSecs: number;
 }
 
 /** 导入过程中 Agent 的思考 / 工具动作 / 心跳。 */

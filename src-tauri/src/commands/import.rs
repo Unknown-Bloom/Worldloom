@@ -1070,6 +1070,14 @@ fn clean_inline(text: &str, max_chars: usize) -> String {
     }
 }
 
+/// 清洗一段散文：只 trim 并折叠多余空白，**不截断**。
+///
+/// 世界页的「一句话前提」要完整展示 Agent 给出的前提，`clean_inline` 的硬截断
+/// 会让长句变成半句话，所以这里保留全部内容。
+fn clean_prose(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn first_paragraph(text: &str) -> String {
     let mut picked: Vec<&str> = Vec::new();
     let mut total = 0usize;
@@ -1085,8 +1093,8 @@ fn first_paragraph(text: &str) -> String {
         }
     }
     let joined = picked.join(" ");
-    if joined.chars().count() > 120 {
-        let mut s: String = joined.chars().take(120).collect();
+    if joined.chars().count() > 800 {
+        let mut s: String = joined.chars().take(800).collect();
         s.push('…');
         s
     } else {
@@ -1266,10 +1274,11 @@ fn build_brief(files: &[CachedFile]) -> String {
 
 fn merge_agent_plan(meta: &mut SessionMeta, files: &mut [CachedFile], out: ImportPlanOutput) {
     if !out.title.trim().is_empty() {
-        meta.title = clean_inline(&out.title, 40);
+        meta.title = clean_inline(&out.title, 120);
     }
     if !out.premise.trim().is_empty() {
-        meta.premise = clean_inline(&out.premise, 160);
+        // premise 是「一句话前提」的主体，绝不能被截断。
+        meta.premise = clean_prose(&out.premise);
     }
     if !out.genre.trim().is_empty() {
         meta.genre = clean_inline(&out.genre, 16);

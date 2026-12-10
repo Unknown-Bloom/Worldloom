@@ -224,11 +224,16 @@ impl Settings {
         self.import.max_files = self.import.max_files.clamp(10, 5_000);
         self.import.max_file_mb = self.import.max_file_mb.clamp(1, 512);
         self.import.max_split_files = self.import.max_split_files.clamp(1, 50);
-        if !self.import.thinking.trim().is_empty()
-            && ThinkingEffort::parse(&self.import.thinking).is_none()
-        {
-            self.import.thinking = String::new();
-        }
+        // 导入思考强度：迁移旧配置里的空串（旧版本允许存 ""），并统一大小写。
+        // 空串 → `medium`（保证一导入就能看到 reasoning）；
+        // `auto` → 保留，表示跟随各 Agent 自己的设置；其余非法值 → `medium`。
+        let thinking = self.import.thinking.trim().to_ascii_lowercase();
+        self.import.thinking = match thinking.as_str() {
+            "" => "medium".into(),
+            "auto" => "auto".into(),
+            other if ThinkingEffort::parse(other).is_some() => other.to_string(),
+            _ => "medium".into(),
+        };
 
         if self.provider.provider != "deepseek" {
             return;
@@ -264,12 +269,12 @@ impl Settings {
 
     /// 导入链路（规划 / 切章 / 抽取 / 对齐）的 Agent 配置。
     ///
-    /// 设置页的「导入思考强度」若填写，会覆盖这四个 Agent 各自的值；留空则跟随
-    /// 上面的逐 Agent 设置。
+    /// 设置页的「导入思考强度」若填写，会覆盖这四个 Agent 各自的值；
+    /// `auto` / 空串表示跟随上面的逐 Agent 设置。
     pub fn import_profiles(&self) -> AgentProfiles {
         let mut profiles = self.profiles();
         let override_thinking = self.import.thinking.trim();
-        if override_thinking.is_empty() {
+        if override_thinking.is_empty() || override_thinking.eq_ignore_ascii_case("auto") {
             return profiles;
         }
         for key in ["import_plan", "chapter_split", "import_extract", "reconcile"] {
@@ -278,5 +283,43 @@ impl Settings {
             }
         }
         profiles
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_empty_import_thinking_migrates_to_medium() {
+        let mut settings = Settings::default();
+        settings.import.thinking = String::new();
+        settings.normalize();
+        assert_eq!(settings.import.thinking, "medium");
+    }
+
+    #[test]
+    fn auto_thinking_is_preserved_and_does_not_override_agents() {
+        let mut settings = Settings::default();
+        settings.import.thinking = "auto".into();
+        settings.normalize();
+        assert_eq!(settings.import.thinking, "auto");
+        let profiles = settings.import_profiles();
+        let extract = profiles.get("import_extract").expect("agent exists");
+        assert_eq!(extract.thinking, "off", "auto 不应覆盖单个 Agent 的设置");
+    }
+
+    #[test]
+    fn explicit_import_thinking_overrides_all_import_agents() {
+        let mut settings = Settings::default();
+        settings.import.thinking = "high".into();
+        let profiles = settings.import_profiles();
+        for key in ["import_plan", "chapter_split", "import_extract", "reconcile"] {
+            assert_eq!(
+                profiles.get(key).map(|p| p.thinking.as_str()),
+                Some("high"),
+                "{key} 应被导入思考强度覆盖"
+            );
+        }
     }
 }

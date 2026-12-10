@@ -553,11 +553,7 @@ fn parse_completion(
         .pointer("/choices/0/finish_reason")
         .and_then(|v| v.as_str())
         .map(str::to_string);
-    let reasoning = value
-        .pointer("/choices/0/message/reasoning_content")
-        .or_else(|| value.pointer("/choices/0/message/reasoning"))
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
+    let reasoning = extract_reasoning(&value);
     let model = value
         .get("model")
         .and_then(|v| v.as_str())
@@ -572,6 +568,46 @@ fn parse_completion(
         reasoning,
         latency_ms,
     })
+}
+
+/// 各家网关把思考内容放在不同位置，按优先级取第一个非空结果：
+/// `message.reasoning_content` / `message.reasoning` / `choices[0].reasoning_content`
+/// / `choices[0].reasoning` / 顶层 `reasoning_content`；
+/// 最后再拼 `message.reasoning_details` 数组里每项的 `text` 或 `summary`。
+fn extract_reasoning(value: &serde_json::Value) -> Option<String> {
+    const PATHS: &[&str] = &[
+        "/choices/0/message/reasoning_content",
+        "/choices/0/message/reasoning",
+        "/choices/0/reasoning_content",
+        "/choices/0/reasoning",
+        "/reasoning_content",
+    ];
+    for path in PATHS {
+        if let Some(text) = value.pointer(path).and_then(|v| v.as_str()) {
+            if !text.trim().is_empty() {
+                return Some(text.to_string());
+            }
+        }
+    }
+
+    let details = value
+        .pointer("/choices/0/message/reasoning_details")
+        .and_then(|v| v.as_array())?;
+    let mut joined = String::new();
+    for item in details {
+        let part = item
+            .get("text")
+            .and_then(|v| v.as_str())
+            .or_else(|| item.get("summary").and_then(|v| v.as_str()));
+        let Some(part) = part.map(str::trim).filter(|p| !p.is_empty()) else {
+            continue;
+        };
+        if !joined.is_empty() {
+            joined.push('\n');
+        }
+        joined.push_str(part);
+    }
+    (!joined.is_empty()).then_some(joined)
 }
 
 /// OpenAI 推理模型（o1/o3/o4、gpt-5 系列）才接受 `reasoning_effort`。

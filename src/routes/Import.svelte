@@ -6,6 +6,7 @@
     ImportPlan,
     ImportPlanFile,
     ImportReport,
+    JobHeartbeatPayload,
     JobProgressPayload,
     Settings,
     ThoughtPayload,
@@ -87,12 +88,14 @@
   let runThoughts = $state<ThoughtPayload[]>([]);
   let clock = $state(Date.now());
   let lastRunActivity = $state(0);
+  let heartbeat = $state<{ elapsed: number; message: string } | null>(null);
   let thinkingEnabled = $state(true);
   let jobId = $state('');
   let unlisten: UnlistenFn | null = null;
   let unlistenError: UnlistenFn | null = null;
   let unlistenPlanThought: UnlistenFn | null = null;
   let unlistenJobThought: UnlistenFn | null = null;
+  let unlistenHeartbeat: UnlistenFn | null = null;
   const androidApp = isAndroidApp();
 
   let meta = $state<ImportMeta>({
@@ -138,6 +141,7 @@
     unlistenError?.();
     unlistenPlanThought?.();
     unlistenJobThought?.();
+    unlistenHeartbeat?.();
   });
 
   async function listenPlanThoughts(): Promise<void> {
@@ -342,6 +346,7 @@
     progress = null;
     runThoughts = [];
     lastRunActivity = Date.now();
+    heartbeat = null;
     jobId = '';
 
     unlisten?.();
@@ -378,6 +383,13 @@
       if (jobId && payload.jobId !== jobId) return;
       runThoughts = [...runThoughts.slice(-299), payload];
       lastRunActivity = Date.now();
+    });
+
+    // 心跳只说明模型仍在生成，不是新内容事件，不能拿来刷新「最后活动」。
+    unlistenHeartbeat?.();
+    unlistenHeartbeat = await listen<JobHeartbeatPayload>('job://heartbeat', (payload) => {
+      if (jobId && payload.jobId !== jobId) return;
+      heartbeat = { elapsed: payload.elapsedSecs, message: payload.message };
     });
 
     try {
@@ -575,7 +587,7 @@
         <div class="meta-grid">
           <div class="field">
             <label for="plan-title">书名</label>
-            <input id="plan-title" class="input" bind:value={meta.title} maxlength="40" autocomplete="off" />
+            <input id="plan-title" class="input" bind:value={meta.title} maxlength="120" autocomplete="off" />
           </div>
           <div class="field">
             <label for="plan-genre">主类型</label>
@@ -585,7 +597,7 @@
 
         <div class="field">
           <label for="plan-premise">一句话前提</label>
-          <textarea id="plan-premise" class="textarea" bind:value={meta.premise} rows="2" maxlength="200"></textarea>
+          <textarea id="plan-premise" class="textarea" bind:value={meta.premise} rows="4"></textarea>
         </div>
 
         <div class="field">
@@ -950,10 +962,14 @@
 
           {#if running}
             <p class="activity">
-              最后活动：{idleSeconds}s 前
-              {#if idleSeconds >= 15}
-                <span class="activity-note">模型还在生成；断点已保存，可以继续等，也可以中断后再续。</span>
+              {#if heartbeat}
+                模型仍在生成 · 已等待 {heartbeat.elapsed}s
+                <span class="activity-note">心跳正常，说明没有卡死；中断后会保留断点。</span>
+              {:else if idleSeconds >= 20}
+                最后事件：{idleSeconds}s 前
+                <span class="activity-note">可能卡住，可停止并保留断点后继续。</span>
               {:else}
+                最后事件：{idleSeconds}s 前
                 <span class="activity-note">抽取按批记录游标，中断后可继续，不会重复计费。</span>
               {/if}
             </p>
@@ -971,7 +987,9 @@
             lines={runThoughts}
             active={running}
             title="抽取过程 · Agent 思考与心跳"
-            empty={running ? '正在整理章节，第一批思考马上到…' : '还没有记录。'}
+            empty={running
+              ? '第一批正在请求模型；收到 reasoning 后会显示在这里。心跳正常说明没有卡死。'
+              : '还没有记录。'}
             maxHeight={340}
           />
         {:else}

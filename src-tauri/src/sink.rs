@@ -67,6 +67,21 @@ impl EventSink for TauriSink {
                     }),
                 );
             }
+            EngineEvent::Heartbeat {
+                stage,
+                message,
+                elapsed_secs,
+            } => {
+                let _ = self.app.emit(
+                    "job://heartbeat",
+                    json!({
+                        "jobId": self.job_id,
+                        "stage": stage,
+                        "message": message,
+                        "elapsedSecs": elapsed_secs
+                    }),
+                );
+            }
             EngineEvent::ChapterCreated { chapter_id, idx } => {
                 let _ = self.app.emit(
                     "chapter://created",

@@ -36,6 +36,7 @@
     action: '动作',
     observation: '观察',
     heartbeat: '心跳',
+    notice: '提示',
     done: '完成',
     error: '失败'
   };
