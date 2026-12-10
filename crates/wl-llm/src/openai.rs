@@ -553,6 +553,11 @@ fn parse_completion(
         .pointer("/choices/0/finish_reason")
         .and_then(|v| v.as_str())
         .map(str::to_string);
+    let reasoning = value
+        .pointer("/choices/0/message/reasoning_content")
+        .or_else(|| value.pointer("/choices/0/message/reasoning"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
     let model = value
         .get("model")
         .and_then(|v| v.as_str())
@@ -564,6 +569,7 @@ fn parse_completion(
         model,
         usage,
         finish_reason,
+        reasoning,
         latency_ms,
     })
 }

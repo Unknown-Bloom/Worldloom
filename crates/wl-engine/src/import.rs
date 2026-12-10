@@ -1,16 +1,21 @@
 //! 导入编排：分批抽取 → 对齐 → 基线化 → 落库。
 //!
-//! 关键取舍：抽取按 4 章一批、重叠 1 章。重叠是为了让跨章人物/伏笔在相邻批
-//! 之间能被“看见”，否则第 5 章新登场的人物在第 4 章批里完全不存在。
+//! 关键取舍：抽取按设置分批（默认 3 章一批）、重叠 1 章。重叠是为了让跨章人物/伏笔
+//! 在相邻批之间能被“看见”，否则第 5 章新登场的人物在第 4 章批里完全不存在。
+//! 每批成功后把结果写入断点文件；网络中断后从已完成批次继续，不重复计费。
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
 use wl_agents::{AgentCtx, ImportOutput, ReconcileOutput};
 use wl_core::{Chapter, ChapterStatus, EntityPatch, Origin, WorldState};
 use wl_store::AgentRun;
 
 use crate::engine::{EngineDeps, EngineError};
-use crate::events::EngineEvent;
+use crate::events::{EngineEvent, EventSink};
 
 pub struct ImportChapter {
     pub idx: i32,
@@ -29,7 +34,28 @@ pub struct ImportOptions {
     pub max_output_tokens: u32,
     /// 抽取时每批章节数，由设置页控制。
     pub batch_chapters: usize,
+    /// 断点文件路径；`None` 表示不持久化（CLI / 测试）。
+    pub checkpoint_path: Option<PathBuf>,
+    /// 是否把 Agent 的 reasoning 通过 `Thought` 事件推到界面。
+    pub show_thinking: bool,
 }
+
+/// 导入断点：每批抽取成功后落盘，网络中断后从已完成批次继续，不重复计费。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ImportCheckpoint {
+    version: u32,
+    /// 章节集合 + 设定集 + 模型/批量参数的指纹；不匹配就不复用，避免串书。
+    fingerprint: String,
+    completed_batches: usize,
+    merged: ImportOutput,
+    cost_cny: f64,
+    degraded: usize,
+    warnings: Vec<String>,
+    reconcile: Option<ReconcileOutput>,
+    updated_at: String,
+}
+
+const CHECKPOINT_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ConflictView {
@@ -60,6 +86,74 @@ pub struct ImportReport {
     pub warnings: Vec<String>,
 }
 
+fn fingerprint(opts: &ImportOptions, model: &str) -> String {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(model.as_bytes());
+    hasher.update(&(opts.batch_chapters as u64).to_le_bytes());
+    hasher.update(opts.settings_text.as_bytes());
+    for ch in &opts.chapters {
+        hasher.update(&ch.idx.to_le_bytes());
+        hasher.update(ch.title.as_bytes());
+        hasher.update(&[u8::from(ch.draft)]);
+        hasher.update(ch.body.as_bytes());
+    }
+    hasher.finalize().to_hex().to_string()
+}
+
+async fn load_checkpoint(path: &Path, fingerprint: &str) -> Option<ImportCheckpoint> {
+    let raw = tokio::fs::read_to_string(path).await.ok()?;
+    let checkpoint: ImportCheckpoint = serde_json::from_str(&raw).ok()?;
+    if checkpoint.version != CHECKPOINT_VERSION || checkpoint.fingerprint != fingerprint {
+        return None;
+    }
+    Some(checkpoint)
+}
+
+async fn persist_checkpoint(path: &Path, checkpoint: &ImportCheckpoint) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    let raw = serde_json::to_vec(checkpoint)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    let tmp = path.with_extension("json.tmp");
+    tokio::fs::write(&tmp, raw).await?;
+    tokio::fs::rename(&tmp, path).await
+}
+
+/// 等待一次抽取调用，期间每 5 秒发一次进度心跳。
+///
+/// 这是给「卡死还是正在生成」一个可见答案：只要模型还在跑，消息里的秒数就会走；
+/// 真正的网络错误会在 `select!` 的 future 分支立刻返回。
+#[allow(clippy::too_many_arguments)]
+async fn extract_with_heartbeat(
+    ctx: &AgentCtx<'_>,
+    batch: &[(i32, String)],
+    settings: Option<&str>,
+    sink: &Arc<dyn EventSink>,
+    cost: f64,
+    progress: f32,
+    label: String,
+) -> Result<ImportOutput, wl_agents::AgentError> {
+    let future = wl_agents::extract_batch(ctx, batch, settings);
+    tokio::pin!(future);
+    let mut ticker = tokio::time::interval(Duration::from_secs(5));
+    ticker.tick().await;
+    let started = Instant::now();
+    loop {
+        tokio::select! {
+            result = &mut future => return result,
+            _ = ticker.tick() => {
+                sink.emit(EngineEvent::Progress {
+                    stage: "extract".into(),
+                    progress,
+                    message: format!("{label}：模型仍在生成（已 {}s）", started.elapsed().as_secs()),
+                    cost_cny: cost,
+                });
+            }
+        }
+    }
+}
+
 pub async fn run_import(
     deps: EngineDeps<'_>,
     opts: ImportOptions,
@@ -72,8 +166,9 @@ pub async fn run_import(
         return Ok(ImportReport::default());
     }
 
-    let mut ctx = AgentCtx::new(deps.provider, deps.model);
+    let mut ctx = AgentCtx::new(deps.provider, deps.model).with_profiles(deps.agents.clone());
     ctx.max_tokens = opts.max_output_tokens.max(512);
+    ctx.temperature = deps.temperature;
     let mut cost = 0.0f64;
     let mut degraded = 0usize;
     let mut warnings: Vec<String> = Vec::new();
@@ -91,10 +186,47 @@ pub async fn run_import(
         Some(opts.settings_text.as_str())
     };
 
+    // ---------- 断点续跑 ----------
+    let checkpoint_key = fingerprint(&opts, deps.model);
     let mut merged = ImportOutput::default();
+    let mut resumed_batches = 0usize;
+    let mut saved_reconcile: Option<ReconcileOutput> = None;
+    if let Some(path) = opts.checkpoint_path.as_deref() {
+        if let Some(cp) = load_checkpoint(path, &checkpoint_key).await {
+            resumed_batches = cp.completed_batches.min(batches.len());
+            merged = cp.merged;
+            cost = cp.cost_cny;
+            degraded = cp.degraded;
+            warnings = cp.warnings;
+            saved_reconcile = cp.reconcile;
+            if resumed_batches > 0 {
+                deps.sink.emit(EngineEvent::Progress {
+                    stage: "extract".into(),
+                    progress: (resumed_batches as f32 / total as f32) * 0.8,
+                    message: format!(
+                        "找到断点：前 {resumed_batches}/{} 批已完成，从第 {} 批继续（此前花费 ¥{:.2}）",
+                        batches.len(),
+                        resumed_batches + 1,
+                        cost
+                    ),
+                    cost_cny: cost,
+                });
+            }
+        }
+    }
+
     for (i, batch) in batches.iter().enumerate() {
         if deps.cancel.load(Ordering::SeqCst) {
             return Err(EngineError::Cancelled);
+        }
+        if i < resumed_batches {
+            deps.sink.emit(EngineEvent::Progress {
+                stage: "extract".into(),
+                progress: (i as f32 / total as f32) * 0.8,
+                message: format!("第 {} 批已在断点中完成，跳过", i + 1),
+                cost_cny: cost,
+            });
+            continue;
         }
         deps.sink.emit(EngineEvent::Progress {
             stage: "extract".into(),
@@ -102,7 +234,17 @@ pub async fn run_import(
             message: format!("抽取第 {} 批（{} 章）", i + 1, batch.len()),
             cost_cny: cost,
         });
-        let out = match wl_agents::extract_batch(&ctx, batch, settings).await {
+        let out = match extract_with_heartbeat(
+            &ctx,
+            batch,
+            settings,
+            &deps.sink,
+            cost,
+            (i as f32 / total as f32) * 0.8,
+            format!("抽取第 {} 批", i + 1),
+        )
+        .await
+        {
             Ok(out) => out,
             Err(err) if is_output_error(&err) && batch.len() > 1 => {
                 // 输出被截断时整批重试通常还是超长；拆成单章，每章都有完整的输出预算。
@@ -110,7 +252,17 @@ pub async fn run_import(
                 let mut retried = ImportOutput::default();
                 let mut failed = 0usize;
                 for (idx, text) in batch {
-                    match wl_agents::extract_batch(&ctx, &[(*idx, text.clone())], settings).await {
+                    match extract_with_heartbeat(
+                        &ctx,
+                        &[(*idx, text.clone())],
+                        settings,
+                        &deps.sink,
+                        cost,
+                        (i as f32 / total as f32) * 0.8,
+                        format!("逐章重试第 {idx} 章"),
+                    )
+                    .await
+                    {
                         Ok(out) => merge_into(&mut retried, out),
                         Err(e) => {
                             failed += 1;
@@ -136,10 +288,12 @@ pub async fn run_import(
                 prompt_tokens: t.prompt_tokens,
                 completion_tokens: t.completion_tokens,
             };
-            cost += wl_llm::cost_cny(&t.model, usage);
+            let trace_cost = wl_llm::cost_cny(&t.model, usage);
+            cost += trace_cost;
             if t.degraded {
                 degraded += 1;
             }
+            emit_thought(&deps, &opts, &t, "extract");
             let _ = deps.db.log_run(&AgentRun {
                 id: format!("run_{}", uuid::Uuid::new_v4().simple()),
                 world_id: opts.world_id.clone(),
@@ -149,18 +303,49 @@ pub async fn run_import(
                 provider: deps.provider.name().to_string(),
                 prompt_tokens: t.prompt_tokens,
                 completion_tokens: t.completion_tokens,
-                cost_cny: wl_llm::cost_cny(&t.model, usage),
+                cost_cny: trace_cost,
                 latency_ms: t.latency_ms,
                 correction_layer: t.repairs,
                 status: if t.degraded { "degraded" } else { "ok" }.into(),
                 error: None,
                 created_at: chrono::Utc::now().to_rfc3339(),
             });
+            deps.sink.emit(EngineEvent::Log {
+                agent: t.task.clone(),
+                action: format!("第 {} 批抽取完成", i + 1),
+                tokens: t.prompt_tokens + t.completion_tokens,
+                ms: t.latency_ms,
+            });
+        }
+
+        if let Some(path) = opts.checkpoint_path.as_deref() {
+            let checkpoint = ImportCheckpoint {
+                version: CHECKPOINT_VERSION,
+                fingerprint: checkpoint_key.clone(),
+                completed_batches: i + 1,
+                merged: merged.clone(),
+                cost_cny: cost,
+                degraded,
+                warnings: warnings.clone(),
+                reconcile: saved_reconcile.clone(),
+                updated_at: chrono::Utc::now().to_rfc3339(),
+            };
+            if let Err(err) = persist_checkpoint(path, &checkpoint).await {
+                warnings.push(format!("断点写入失败（{err}），本次中断将无法续跑"));
+            }
         }
     }
 
     // 对齐（有设定文档才做，否则纯属浪费 token）
-    let reconcile = if opts.settings_text.trim().is_empty() {
+    let reconcile = if let Some(saved) = saved_reconcile {
+        deps.sink.emit(EngineEvent::Progress {
+            stage: "reconcile".into(),
+            progress: 0.85,
+            message: "复用上次的设定对齐结果".into(),
+            cost_cny: cost,
+        });
+        saved
+    } else if opts.settings_text.trim().is_empty() {
         ReconcileOutput::default()
     } else {
         deps.sink.emit(EngineEvent::Progress {
@@ -176,6 +361,21 @@ pub async fn run_import(
                 completion_tokens: t.completion_tokens,
             };
             cost += wl_llm::cost_cny(&t.model, usage);
+            emit_thought(&deps, &opts, &t, "reconcile");
+        }
+        if let Some(path) = opts.checkpoint_path.as_deref() {
+            let checkpoint = ImportCheckpoint {
+                version: CHECKPOINT_VERSION,
+                fingerprint: checkpoint_key.clone(),
+                completed_batches: batches.len(),
+                merged: merged.clone(),
+                cost_cny: cost,
+                degraded,
+                warnings: warnings.clone(),
+                reconcile: Some(r.clone()),
+                updated_at: chrono::Utc::now().to_rfc3339(),
+            };
+            let _ = persist_checkpoint(path, &checkpoint).await;
         }
         r
     };
@@ -235,6 +435,17 @@ pub async fn run_import(
         .db
         .save_manuscript_chapters(&opts.world_id, &manuscript);
 
+    // 全部落库成功后才删除断点；中途失败/取消时断点保留，下次可续跑。
+    if let Some(path) = opts.checkpoint_path.as_deref() {
+        let _ = tokio::fs::remove_file(path).await;
+    }
+    if resumed_batches > 0 {
+        warnings.insert(
+            0,
+            format!("已从中断处继续：前 {resumed_batches} 批次复用断点结果，未重复计费"),
+        );
+    }
+
     let report = ImportReport {
         entities: merged.entities.len(),
         relations: merged.relations.len(),
@@ -279,6 +490,28 @@ fn is_output_error(err: &wl_agents::AgentError) -> bool {
         err,
         wl_agents::AgentError::Schema(_) | wl_agents::AgentError::InvalidOutput(_)
     )
+}
+
+/// 把 Agent 的 reasoning 推给界面（设置里关掉「显示思考过程」时静默）。
+fn emit_thought(
+    deps: &EngineDeps<'_>,
+    opts: &ImportOptions,
+    trace: &wl_agents::AgentTrace,
+    stage: &str,
+) {
+    if !opts.show_thinking || trace.reasoning.trim().is_empty() {
+        return;
+    }
+    let agent = wl_agents::prompts::meta(&trace.task)
+        .map(|m| m.name.to_string())
+        .unwrap_or_else(|| trace.task.clone());
+    deps.sink.emit(EngineEvent::Thought {
+        agent,
+        stage: stage.to_string(),
+        kind: "thought".into(),
+        title: "模型的思考过程".into(),
+        detail: trace.reasoning.clone(),
+    });
 }
 
 fn merge_into(into: &mut ImportOutput, from: ImportOutput) {

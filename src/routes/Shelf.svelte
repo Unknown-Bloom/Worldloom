@@ -248,7 +248,7 @@
         </li>
       {/each}
     </ul>
-    <p class="longpress-hint">长按世界卡片可删除</p>
+    <p class="longpress-hint">长按世界卡片，或点卡片右上角的删除图标</p>
   {/if}
 
   <div class="thread-knot shelf-foot">WORLDLOOM</div>

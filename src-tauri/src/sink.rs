@@ -30,6 +30,26 @@ impl EventSink for TauriSink {
                     }),
                 );
             }
+            EngineEvent::Thought {
+                agent,
+                stage,
+                kind,
+                title,
+                detail,
+            } => {
+                let _ = self.app.emit(
+                    "job://thought",
+                    json!({
+                        "jobId": self.job_id,
+                        "ts": chrono::Local::now().format("%H:%M:%S").to_string(),
+                        "agent": agent,
+                        "stage": stage,
+                        "kind": kind,
+                        "title": title,
+                        "detail": detail
+                    }),
+                );
+            }
             EngineEvent::Progress {
                 stage,
                 progress,

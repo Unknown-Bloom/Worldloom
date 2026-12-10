@@ -910,7 +910,8 @@ export async function demoInvoke(cmd: string, raw: Record<string, unknown>): Pro
         title: chapter.title,
         wordCount: chapter.wordCount,
         draft: !manuscript && Boolean(draftFile),
-        sourceFile: source.path
+        sourceFile: source.path,
+        level: 1
       }));
       const tags = /BL|耽美/.test(hint) ? ['硬科幻', 'BL', '群像'] : ['硬科幻', '群像'];
       const plan: ImportPlan = {
@@ -927,7 +928,8 @@ export async function demoInvoke(cmd: string, raw: Record<string, unknown>): Pro
         totalWords: chapters.reduce((sum, chapter) => sum + chapter.wordCount, 0),
         warnings: [],
         usedAgent: true,
-        agentSplit: true
+        agentSplit: true,
+        planCost: 0
       };
       plans.set(sessionId, plan);
       return clone(plan);

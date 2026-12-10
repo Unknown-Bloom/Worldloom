@@ -5222,6 +5222,7 @@ dependencies = [
 name = "wl-engine"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "blake3",
  "chrono",
  "futures",

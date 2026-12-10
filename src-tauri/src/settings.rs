@@ -59,6 +59,13 @@ pub struct ImportConfig {
     /// Agent 切章最多处理几个文件，其余回退正则。
     #[serde(default = "default_max_split_files")]
     pub max_split_files: usize,
+    /// 是否在导入过程里显示 Agent 的思考内容（reasoning / 工具动作）。
+    #[serde(default = "default_show_thinking")]
+    pub show_thinking: bool,
+    /// 导入相关 Agent 的思考强度覆盖：空串表示跟随各 Agent 自己的设置。
+    /// 默认 `medium`，让用户一导入就能看到思考过程；想省钱可改成「跟随各 Agent」。
+    #[serde(default = "default_import_thinking")]
+    pub thinking: String,
 }
 
 fn default_max_output_tokens() -> u32 {
@@ -79,6 +86,12 @@ fn default_max_file_mb() -> usize {
 fn default_max_split_files() -> usize {
     8
 }
+fn default_show_thinking() -> bool {
+    true
+}
+fn default_import_thinking() -> String {
+    "medium".into()
+}
 
 impl Default for ImportConfig {
     fn default() -> Self {
@@ -89,6 +102,8 @@ impl Default for ImportConfig {
             max_files: default_max_files(),
             max_file_mb: default_max_file_mb(),
             max_split_files: default_max_split_files(),
+            show_thinking: default_show_thinking(),
+            thinking: default_import_thinking(),
         }
     }
 }
@@ -209,6 +224,11 @@ impl Settings {
         self.import.max_files = self.import.max_files.clamp(10, 5_000);
         self.import.max_file_mb = self.import.max_file_mb.clamp(1, 512);
         self.import.max_split_files = self.import.max_split_files.clamp(1, 50);
+        if !self.import.thinking.trim().is_empty()
+            && ThinkingEffort::parse(&self.import.thinking).is_none()
+        {
+            self.import.thinking = String::new();
+        }
 
         if self.provider.provider != "deepseek" {
             return;
@@ -240,5 +260,23 @@ impl Settings {
                 )
             })
             .collect()
+    }
+
+    /// 导入链路（规划 / 切章 / 抽取 / 对齐）的 Agent 配置。
+    ///
+    /// 设置页的「导入思考强度」若填写，会覆盖这四个 Agent 各自的值；留空则跟随
+    /// 上面的逐 Agent 设置。
+    pub fn import_profiles(&self) -> AgentProfiles {
+        let mut profiles = self.profiles();
+        let override_thinking = self.import.thinking.trim();
+        if override_thinking.is_empty() {
+            return profiles;
+        }
+        for key in ["import_plan", "chapter_split", "import_extract", "reconcile"] {
+            if let Some(profile) = profiles.get_mut(key) {
+                profile.thinking = override_thinking.to_string();
+            }
+        }
+        profiles
     }
 }

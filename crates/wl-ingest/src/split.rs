@@ -77,7 +77,7 @@ type Heading = (usize, usize, String);
 // 预设 1：中文章回体标题。相比 PLAN 原文，这里额外容忍「第 12 回」这类
 // 数字两侧带空格的写法，并补充「卷三」「序章」「楔子」「引子」「序幕」这几种
 // 常见的卷/序标题样式——它们同属"章节分隔符"，一并识别能显著减少误切。
-const PRESET1: &str = r"^\s*(第\s*[零一二三四五六七八九十百千万0-9]+\s*[章回节卷幕]|卷[零一二三四五六七八九十百千万0-9]+|序章|楔子|引子|序幕)\s*[^\n]{0,40}$";
+const PRESET1: &str = r"^\s*(第\s*[零一二三四五六七八九十百千万0-9]+\s*[章回节卷幕篇部集折话日]|卷[零一二三四五六七八九十百千万0-9]+|序章|楔子|引子|序幕)\s*[^\n]{0,40}$";
 const PRESET2: &str = r"^\s*Chapter\s+\d+[^\n]{0,40}$";
 const PRESET3: &str = r"^\s*[【\[]?[0-9]{1,3}[】\]]?[、.．\s]\s*[^\n]{1,30}$";
 
@@ -567,9 +567,29 @@ mod tests {
         }
     }
 
+    /// 用户书里的实验性排版：「第一章程」与「第一日」混排。
+    /// 内置规则至少要能认出它们，Agent 不可用时也不会整本并成一章。
     #[test]
-    fn split_english_chapter_preset() {
+    fn experimental_charter_and_day_headings_are_recognised() {
         let text = format!(
+            "第一章程 —— 告诉我，你的理想\n{}\n第一日\n{}\n第二日\n{}\n第三日\n{}\n",
+            para(),
+            para(),
+            para(),
+            para()
+        );
+        let preview = split(&text, &opts_no_merge());
+        assert_eq!(preview.chapters.len(), 4, "warnings={:?}", preview.warnings);
+        assert!(preview.detected_pattern.contains("第X章"));
+        assert_eq!(
+            preview.chapters[0].title,
+            "第一章程 —— 告诉我，你的理想"
+        );
+        assert_eq!(preview.chapters[1].title, "第一日");
+    }
+
+    #[test]
+    fn split_english_chapter_preset() {        let text = format!(
             "Chapter 1 The Storm\n{}\nChapter 7 The Ruin\n{}\nChapter 12 The End\n{}\n",
             para(),
             para(),

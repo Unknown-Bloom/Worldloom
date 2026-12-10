@@ -303,3 +303,40 @@ fn all_fixtures_are_valid_json_objects() {
         }
     }
 }
+
+#[tokio::test]
+async fn chapter_split_runs_tool_loop_and_finishes() {
+    let provider = provider_with(HashMap::new());
+    let ctx = AgentCtx::new(&provider, "mock");
+    let text = "《书名》\n目录\n第一章程 —— 理想\n正文一\n第二章程 —— 门\n正文二\n";
+    let out = split_chapters(&ctx, "book.txt", text, None)
+        .await
+        .expect("Mock 应通过 finish 动作结束工具循环");
+    assert!(!out.chapters.is_empty(), "应返回至少一个导入单元");
+    assert!(out.chapters[0].start_line >= 1);
+}
+
+#[tokio::test]
+async fn chapter_split_can_read_before_finishing() {
+    let mut fixtures = HashMap::new();
+    fixtures.insert(
+        "chapter_split".to_string(),
+        vec![
+            r#"{"thought":"先看开头","action":"read_lines","args":{"start":1,"end":3}}"#.to_string(),
+            r#"{"thought":"结构清楚了","action":"finish","args":{"chapters":[{"title":"第一章程","start_line":3,"level":1}],"notes":"按章程"}}"#.to_string(),
+        ],
+    );
+    let provider = MockProvider::new(MockConfig {
+        seed: 0,
+        latency_ms: 0,
+        fixtures,
+    });
+    let ctx = AgentCtx::new(&provider, "mock");
+    let text = "书名\n目录\n第一章程\n正文\n第二章程\n正文";
+    let out = split_chapters(&ctx, "book.txt", text, None)
+        .await
+        .expect("read_lines 后应能继续 finish");
+    assert_eq!(out.chapters.len(), 1);
+    assert_eq!(out.chapters[0].start_line, 3);
+    assert_eq!(ctx.traces().len(), 2, "两轮调用都要留下 trace");
+}

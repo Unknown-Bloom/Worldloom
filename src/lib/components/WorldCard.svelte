@@ -52,63 +52,117 @@
   }
 </script>
 
-<a
+<div
   class="card card--link world"
-  href={href(`/world/${world.id}`)}
-  aria-label={`进入世界：${world.title}；长按可删除`}
+  role="group"
+  aria-label={`世界：${world.title}`}
   onpointerdown={ondown}
   onpointermove={onmove}
   onpointerup={clearTimer}
   onpointercancel={clearTimer}
   onpointerleave={clearTimer}
-  onclick={onclick}
   oncontextmenu={(event) => event.preventDefault()}
 >
-  <div class="world-head">
-    <div class="world-titles">
-      <div class="world-meta">
-        <Badge label={entryLabel} tone={world.entryMode} />
-        <span class="world-genre">{world.genre || '未分类'}</span>
-        {#if tags.length > 0}
-          <span class="world-tags">
-            {#each tags as tag (tag)}<span class="world-tag">{tag}</span>{/each}
-          </span>
-        {/if}
+  <a
+    class="world-link"
+    href={href(`/world/${world.id}`)}
+    aria-label={`进入世界：${world.title}；长按或点右上角可删除`}
+    onclick={onclick}
+  >
+    <div class="world-head">
+      <div class="world-titles">
+        <div class="world-meta">
+          <Badge label={entryLabel} tone={world.entryMode} />
+          <span class="world-genre">{world.genre || '未分类'}</span>
+          {#if tags.length > 0}
+            <span class="world-tags">
+              {#each tags as tag (tag)}<span class="world-tag">{tag}</span>{/each}
+            </span>
+          {/if}
+        </div>
+        <h2 class="world-title">{world.title}</h2>
       </div>
-      <h2 class="world-title">{world.title}</h2>
     </div>
-    <Icon name="chevron" size={18} />
-  </div>
 
-  <p class="world-premise clamp-2">{world.premise || '尚未写下前提，世界还只是一粒种子。'}</p>
+    <p class="world-premise clamp-2">{world.premise || '尚未写下前提，世界还只是一粒种子。'}</p>
 
-  <div class="world-foot">
-    <span class="world-nums">
-      <span>{world.chapterCount} 章</span>
-      <i aria-hidden="true"></i>
-      <span>{world.entityCount} 实体</span>
-      <i aria-hidden="true"></i>
-      <span class:urgent={world.openIssueCount > 0}>{world.openIssueCount} 未决</span>
-    </span>
-    <span class="world-time">{relTime(world.updatedAt)}</span>
-  </div>
-</a>
+    <div class="world-foot">
+      <span class="world-nums">
+        <span>{world.chapterCount} 章</span>
+        <i aria-hidden="true"></i>
+        <span>{world.entityCount} 实体</span>
+        <i aria-hidden="true"></i>
+        <span class:urgent={world.openIssueCount > 0}>{world.openIssueCount} 未决</span>
+      </span>
+      <span class="world-time">{relTime(world.updatedAt)}</span>
+    </div>
+  </a>
+
+  <button
+    class="world-delete"
+    type="button"
+    aria-label={`删除世界：${world.title}`}
+    title="删除世界"
+    onclick={(event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      onlongpress?.(world);
+    }}
+  >
+    <Icon name="trash" size={15} />
+  </button>
+</div>
 
 <style>
   .world {
+    position: relative;
+    display: block;
+    padding: 0;
+    color: var(--ink);
+  }
+
+  .world-link {
     display: block;
     padding: 16px 16px 14px;
-    color: var(--ink);
+    color: inherit;
     text-decoration: none;
     user-select: none;
     -webkit-user-select: none;
     -webkit-touch-callout: none;
   }
 
+  .world-delete {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    z-index: 2;
+    display: grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    border: 1px solid var(--hairline);
+    border-radius: 2px;
+    background: rgba(244, 239, 228, 0.72);
+    color: var(--ink-3);
+    cursor: pointer;
+    opacity: 0.72;
+    transition: color 0.18s var(--ease), border-color 0.18s var(--ease), opacity 0.18s var(--ease);
+  }
+
+  .world-delete:hover,
+  .world-delete:focus-visible {
+    color: var(--cinnabar);
+    border-color: rgba(166, 61, 47, 0.35);
+    opacity: 1;
+    outline: none;
+  }
+
   .world-head {
     display: flex;
     align-items: flex-start;
     gap: 10px;
+    padding-right: 32px;
   }
 
   .world-titles {
@@ -153,12 +207,6 @@
     font-size: 20px;
     letter-spacing: 0.08em;
     line-height: 1.35;
-  }
-
-  .world-head :global(svg) {
-    margin-top: 22px;
-    color: var(--ink-3);
-    flex: none;
   }
 
   .world-premise {

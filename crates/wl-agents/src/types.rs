@@ -674,6 +674,12 @@ pub struct SplitChapterStart {
     pub title: String,
     #[serde(default)]
     pub start_line: u32,
+    /// 结束行（含）；缺省时由下一章起点或文件末尾决定。
+    #[serde(default)]
+    pub end_line: Option<u32>,
+    /// 结构层级（1 为最外层）。仅用于展示，导入单元仍以区间为准。
+    #[serde(default)]
+    pub level: Option<u32>,
 }
 
 /// 模型给出的切章结果。

@@ -173,6 +173,9 @@ pub struct CompletionResponse {
     pub usage: Usage,
     /// 结束原因。
     pub finish_reason: Option<String>,
+    /// 推理模型返回的思考内容（DeepSeek `reasoning_content` / OpenRouter `reasoning`）。
+    #[serde(default)]
+    pub reasoning: Option<String>,
     /// 端到端耗时（毫秒）。
     pub latency_ms: u64,
 }

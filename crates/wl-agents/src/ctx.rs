@@ -46,6 +46,8 @@ pub struct AgentTrace {
     pub degraded: bool,
     /// 端到端耗时（毫秒）。
     pub latency_ms: u64,
+    /// 模型返回的思考内容（若有）。
+    pub reasoning: String,
 }
 
 impl AgentTrace {
@@ -116,13 +118,19 @@ impl<'a> AgentCtx<'a> {
             .and_then(|p| ThinkingEffort::parse(&p.thinking))
     }
 
-    /// 思考内容也占输出 token。开启思考时给正文预算留同样的余量，
-    /// 否则 DeepSeek 会把 4096 全花在推理上，正文一个字都出不来。
-    fn max_tokens_for(&self, thinking: Option<ThinkingEffort>) -> u32 {
-        match thinking {
-            Some(ThinkingEffort::Off) | None => self.max_tokens,
-            Some(_) => self.max_tokens.saturating_add(2048).min(16_384),
-        }
+    /// 用户是否给这个 Agent 写了自定义系统提示。
+    pub(crate) fn custom_prompt(&self, task: &str) -> Option<&str> {
+        self.profile(task)
+            .map(|p| p.system_prompt.trim())
+            .filter(|p| !p.is_empty())
+    }
+
+    /// 尊重设置页给的单次输出预算，不静默加码。
+    ///
+    /// 思考内容也占用 completion token；如果模型把预算花在推理上导致正文截断，
+    /// 应该由用户把「输出 token 上限」调高，而不是宿主偷偷超过服务商的限制。
+    fn max_tokens_for(&self, _thinking: Option<ThinkingEffort>) -> u32 {
+        self.max_tokens
     }
 
     /// 取已累积的 trace 快照。
@@ -162,8 +170,38 @@ impl<'a> AgentCtx<'a> {
         user: &str,
         schema: Value,
     ) -> Result<T, AgentError> {
-        let caps = self.capabilities();
         let base_system = self.resolve_system(task, system, true);
+        self.json_inner(
+            task,
+            base_system,
+            vec![Message::new(Role::User, user)],
+            schema,
+        )
+        .await
+    }
+
+    /// 多轮消息版本：供工具循环把「动作 → 观察」追加进对话后再请求。
+    ///
+    /// `system` 必须已经是最终系统提示（调用方负责拼自定义提示与工具协议）。
+    pub async fn json_messages<T: DeserializeOwned>(
+        &self,
+        task: &str,
+        system: &str,
+        messages: Vec<Message>,
+        schema: Value,
+    ) -> Result<T, AgentError> {
+        self.json_inner(task, system.to_string(), messages, schema)
+            .await
+    }
+
+    async fn json_inner<T: DeserializeOwned>(
+        &self,
+        task: &str,
+        base_system: String,
+        messages: Vec<Message>,
+        schema: Value,
+    ) -> Result<T, AgentError> {
+        let caps = self.capabilities();
         let (system, response) = if caps.json_schema {
             (
                 base_system,
@@ -184,7 +222,7 @@ impl<'a> AgentCtx<'a> {
         let completion = CompletionRequest {
             model: self.model.to_string(),
             system,
-            messages: vec![Message::new(Role::User, user)],
+            messages,
             temperature: self.temperature,
             max_tokens: self.max_tokens_for(thinking),
             response,
@@ -210,6 +248,7 @@ impl<'a> AgentCtx<'a> {
                 trace.repairs = resp.repairs;
                 trace.degraded = resp.degraded;
                 trace.latency_ms = latency_ms;
+                trace.reasoning = resp.reasoning;
                 self.push_trace(trace);
                 Ok(typed)
             }
@@ -240,6 +279,7 @@ impl<'a> AgentCtx<'a> {
                 trace.prompt_tokens = resp.usage.prompt_tokens;
                 trace.completion_tokens = resp.usage.completion_tokens;
                 trace.latency_ms = latency_ms;
+                trace.reasoning = resp.reasoning.unwrap_or_default();
                 self.push_trace(trace);
                 Ok(resp.text)
             }

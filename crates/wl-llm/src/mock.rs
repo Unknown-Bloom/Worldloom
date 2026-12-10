@@ -107,6 +107,7 @@ impl LlmProvider for MockProvider {
             },
             usage,
             finish_reason: Some("stop".to_string()),
+            reasoning: None,
             latency_ms: self.config.latency_ms,
         })
     }
@@ -151,6 +152,9 @@ fn builtin_fixture(task: &str) -> Option<&'static str> {
         }
         "import_extract" => {
             r#"{"entities":[{"name":"旧书店","kind":"location"}],"facts":[{"subject":"旧书店","predicate":"位置","object":"码头尽头"}]}"#
+        }
+        "chapter_split" => {
+            r#"{"thought":"先读开头确认结构。","action":"finish","args":{"chapters":[{"title":"","start_line":1,"end_line":999999,"level":1}],"notes":"mock：整本书作为一个导入单元"}}"#
         }
         "reconcile" => {
             r#"{"conflicts":[{"a":"苏晚会游泳","b":"苏晚不会游泳","resolution":"以第三章描写为准"}]}"#
@@ -214,6 +218,7 @@ mod tests {
             "judge",
             "archivist",
             "import_extract",
+            "chapter_split",
             "reconcile",
         ] {
             let text = p.complete(request(task)).await.unwrap().text;

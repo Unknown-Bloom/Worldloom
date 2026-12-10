@@ -1529,7 +1529,9 @@ export function createDemoState(): DemoState {
         maxSettingsChars: 60000,
         maxFiles: 200,
         maxFileMb: 32,
-        maxSplitFiles: 8
+        maxSplitFiles: 8,
+        showThinking: true,
+        thinking: 'medium'
       },
       agents: {
         producer: { thinking: 'medium', systemPrompt: '' },

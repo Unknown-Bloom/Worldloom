@@ -61,6 +61,7 @@ mod tests {
                 completion_tokens: 2,
             },
             finish_reason: Some("stop".into()),
+            reasoning: Some("think".into()),
             latency_ms: 12,
         };
         let json = serde_json::to_string(&resp).unwrap();

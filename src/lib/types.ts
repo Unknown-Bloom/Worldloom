@@ -235,6 +235,10 @@ export interface ImportConfig {
   maxFileMb: number;
   /** Agent 切章最多处理几个文件。 */
   maxSplitFiles: number;
+  /** 是否显示 Agent 的思考过程（reasoning）与工具动作。 */
+  showThinking: boolean;
+  /** 导入链路统一的思考强度；空串表示跟随各 Agent 设置。 */
+  thinking: ThinkingEffort | '';
 }
 
 export interface Settings {
@@ -300,6 +304,8 @@ export interface ImportPlanChapter {
   wordCount: number;
   draft: boolean;
   sourceFile: string;
+  /** 结构层级（1 为最外层），仅用于展示。 */
+  level: number;
 }
 
 /** Agent（或本地规则）对一摞稿子的导入规划。 */
@@ -319,6 +325,8 @@ export interface ImportPlan {
   usedAgent: boolean;
   /** 是否至少有一个文件由 Agent 切章；false 时切章走正则兜底。 */
   agentSplit: boolean;
+  /** 规划与切章已经花掉的费用。 */
+  planCost: number;
 }
 
 export interface ImportMeta {
@@ -410,6 +418,21 @@ export interface JobProgressPayload {
   progress: number;
   message: string;
   costCny: number;
+}
+
+/** 导入过程中 Agent 的思考 / 工具动作 / 心跳。 */
+export interface ThoughtPayload {
+  jobId?: string;
+  ts: string;
+  /** plan：规划与切章；run：抽取。 */
+  scope: string;
+  agent: string;
+  stage: string;
+  /** thinking / thought / action / observation / heartbeat / done / error */
+  kind: string;
+  step?: number;
+  title: string;
+  detail: string;
 }
 
 export interface ChapterCreatedPayload {

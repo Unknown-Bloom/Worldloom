@@ -7,6 +7,8 @@
     ImportPlanFile,
     ImportReport,
     JobProgressPayload,
+    Settings,
+    ThoughtPayload,
     WorldDetail
   } from '../lib/types';
   import { invoke, listen, type UnlistenFn, errorText } from '../lib/bridge';
@@ -25,6 +27,7 @@
   } from '../lib/pending';
   import TopBar from '../lib/components/TopBar.svelte';
   import ImportReportView from '../lib/components/ImportReportView.svelte';
+  import AgentThoughts from '../lib/components/AgentThoughts.svelte';
   import Icon from '../lib/components/Icon.svelte';
   import Badge from '../lib/components/Badge.svelte';
 
@@ -67,7 +70,7 @@
   let editingText = $state('');
   let editingBusy = $state(false);
   let dragging = $state(false);
-  let pattern = $state('^第[零一二三四五六七八九十百千0-9]+[章回节卷]');
+  let pattern = $state('^第[零一二三四五六七八九十百千0-9]+[章回节卷幕篇部集折话日]');
   let splitMode = $state<'agent' | 'regex'>('agent');
   let settingsText = $state('');
   let extraSettings = $state('');
@@ -77,11 +80,19 @@
   let running = $state(false);
   let completed = $state(false);
   let jobError = $state('');
+  let jobResumable = $state(false);
   let progress = $state<ProgressView | null>(null);
   let report = $state<ImportReport | null>(null);
-  let jobId = '';
+  let planThoughts = $state<ThoughtPayload[]>([]);
+  let runThoughts = $state<ThoughtPayload[]>([]);
+  let clock = $state(Date.now());
+  let lastRunActivity = $state(0);
+  let thinkingEnabled = $state(true);
+  let jobId = $state('');
   let unlisten: UnlistenFn | null = null;
   let unlistenError: UnlistenFn | null = null;
+  let unlistenPlanThought: UnlistenFn | null = null;
+  let unlistenJobThought: UnlistenFn | null = null;
   const androidApp = isAndroidApp();
 
   let meta = $state<ImportMeta>({
@@ -100,6 +111,9 @@
   const activeStage = $derived(
     progress ? stages.findIndex((stage) => stage.key === progress?.stage) : -1
   );
+  const idleSeconds = $derived(
+    lastRunActivity ? Math.max(0, Math.floor((clock - lastRunActivity) / 1000)) : 0
+  );
   const tagPreview = $derived(parseTags(tagsText));
   const draftCount = $derived(plan ? plan.chapters.filter((c) => c.draft).length : 0);
   const includedDrafts = $derived(included.filter((c) => c.draft).length);
@@ -112,18 +126,42 @@
 
   onMount(() => {
     void boot();
+    void listenPlanThoughts();
+    const tick = setInterval(() => {
+      clock = Date.now();
+    }, 1000);
+    return () => clearInterval(tick);
   });
 
   onDestroy(() => {
     unlisten?.();
     unlistenError?.();
+    unlistenPlanThought?.();
+    unlistenJobThought?.();
   });
+
+  async function listenPlanThoughts(): Promise<void> {
+    unlistenPlanThought?.();
+    try {
+      unlistenPlanThought = await listen<ThoughtPayload>('import://thought', (payload) => {
+        planThoughts = [...planThoughts.slice(-249), payload];
+      });
+    } catch {
+      /* 浏览器演示模式没有事件通道，忽略即可 */
+    }
+  }
 
   async function boot(): Promise<void> {
     try {
       world = await invoke<WorldDetail>('world_get', { id: worldId });
     } catch {
       /* 世界信息读不到不影响导入，顶栏显示默认名 */
+    }
+    try {
+      const settings = await invoke<Settings>('settings_get');
+      thinkingEnabled = settings.import.showThinking;
+    } catch {
+      /* 演示模式没有设置接口，默认按开启处理 */
     }
     const carried = takePendingImport(worldId);
     if (carried && carried.files.length > 0) {
@@ -136,6 +174,7 @@
   async function planFiles(files: PendingFile[], extraHint = hint): Promise<void> {
     planning = true;
     planError = '';
+    planThoughts = [];
     try {
       const result = await invoke<ImportPlan>('import_plan', {
         files,
@@ -298,20 +337,24 @@
     running = true;
     completed = false;
     jobError = '';
+    jobResumable = false;
     report = null;
     progress = null;
+    runThoughts = [];
+    lastRunActivity = Date.now();
     jobId = '';
 
     unlisten?.();
     unlisten = await listen<JobProgressPayload>('job://progress', (payload) => {
       if (jobId && payload.jobId !== jobId) return;
+      lastRunActivity = Date.now();
       progress = {
         stage: payload.stage,
         progress: payload.progress,
         message: payload.message,
         costCny: payload.costCny
       };
-      if (payload.progress >= 100) {
+      if (payload.progress >= 1 || payload.stage === 'done') {
         running = false;
         completed = true;
         void fetchReport(payload.jobId);
@@ -319,11 +362,22 @@
     });
 
     unlistenError?.();
-    unlistenError = await listen<{ jobId: string; message: string }>('job://error', (payload) => {
+    unlistenError = await listen<{ jobId: string; message: string; resumable?: boolean }>(
+      'job://error',
+      (payload) => {
+        if (jobId && payload.jobId !== jobId) return;
+        running = false;
+        jobError = payload.message;
+        jobResumable = payload.resumable ?? true;
+        toast(`导入失败：${payload.message}`, 'error');
+      }
+    );
+
+    unlistenJobThought?.();
+    unlistenJobThought = await listen<ThoughtPayload>('job://thought', (payload) => {
       if (jobId && payload.jobId !== jobId) return;
-      running = false;
-      jobError = payload.message;
-      toast(`导入失败：${payload.message}`, 'error');
+      runThoughts = [...runThoughts.slice(-299), payload];
+      lastRunActivity = Date.now();
     });
 
     try {
@@ -350,6 +404,17 @@
       running = false;
       step = 2;
       toast(`导入未能开始：${errorText(error)}`, 'error');
+    }
+  }
+
+  /** 请求停止：当前批次结束后返回，已完成的批次留在断点里。 */
+  async function cancelImport(): Promise<void> {
+    if (!jobId) return;
+    try {
+      await invoke<boolean>('job_cancel', { jobId });
+      toast('已请求停止；当前批次结束后会保留断点，可随时继续');
+    } catch (error) {
+      toast(`停止失败：${errorText(error)}`, 'error');
     }
   }
 
@@ -440,6 +505,16 @@
           </label>
         {/if}
 
+        {#if planning || planThoughts.length > 0}
+          <AgentThoughts
+            lines={planThoughts}
+            active={planning}
+            title="Agent 规划与切章"
+            empty={planning ? '正在请求模型，第一轮思考马上到…' : '还没有记录。'}
+            maxHeight={340}
+          />
+        {/if}
+
         <div class="pick-row">
           <label class="pick-file">
             <input
@@ -479,6 +554,9 @@
           <div class="plan-badges">
             <Badge label={plan.usedAgent ? 'Agent 规划' : '本地规则'} tone={plan.usedAgent ? 'import' : 'scratch'} />
             <Badge label={plan.agentSplit ? 'Agent 切章' : '正则切章'} tone={plan.agentSplit ? 'canon' : 'scratch'} />
+            {#if plan.planCost > 0}
+              <span class="plan-cost">规划已花 {fmtCny(plan.planCost)}</span>
+            {/if}
           </div>
         </div>
 
@@ -705,10 +783,18 @@
           </div>
           <p class="hint">
             {splitMode === 'agent'
-              ? '按原书结构切章：书名、目录等前置内容会跳过；实验性排版优先用这个。'
+              ? '按原书结构切章：Agent 会自己读全文、搜索标题、决定导入单元的层级与范围；书名、目录等前置内容会跳过。'
               : '用正则重新切分，适合章节标题非常规整的书。'}
           </p>
         </div>
+
+        {#if planThoughts.length > 0}
+          <AgentThoughts
+            lines={planThoughts}
+            title="切章过程 · Agent 读到了什么"
+            maxHeight={220}
+          />
+        {/if}
 
         {#if splitMode === 'regex'}
           <div class="field">
@@ -790,27 +876,61 @@
       {/if}
 
       {#if !report}
+        <p class="thought-state">
+          思考过程：{thinkingEnabled ? '已开启' : '已关闭'}
+          <span class="thought-hint">· 设置 → 导入可调整</span>
+        </p>
+      {/if}
+
+      {#if !report}
         {#if jobError}
           <div class="done-block">
             <p class="done-title">导入中断</p>
             <p class="error-line">{jobError}</p>
-            <button
-              class="btn btn-primary btn-block"
-              type="button"
-              onclick={() => {
-                jobError = '';
-                step = 2;
-              }}
-            >
-              返回切章预览重试
-            </button>
+            <p class="hint">
+              已完成的批次都已经写进断点文件；继续时会跳过这些批次，不会重复计费。
+            </p>
+            {#if jobResumable}
+              <button class="btn btn-primary btn-block" type="button" onclick={startImport}>
+                从中断处继续
+                <Icon name="arrow" size={15} />
+              </button>
+              <button
+                class="btn btn-ghost btn-block"
+                type="button"
+                onclick={() => {
+                  jobError = '';
+                  step = 2;
+                }}
+              >
+                返回切章预览
+              </button>
+            {:else}
+              <button
+                class="btn btn-primary btn-block"
+                type="button"
+                onclick={() => {
+                  jobError = '';
+                  step = 2;
+                }}
+              >
+                返回切章预览重试
+              </button>
+            {/if}
+            {#if runThoughts.length > 0}
+              <AgentThoughts
+                lines={runThoughts}
+                title="中断前的 Agent 记录"
+                maxHeight={260}
+              />
+            {/if}
           </div>
         {:else if running || !completed}
           <div class="progress-block">
-            <div class="progress"><div class="progress-fill" style={`width:${progress?.progress ?? 0}%`}></div></div>
+            <div class="progress"><div class="progress-fill" style={`width:${(progress?.progress ?? 0) * 100}%`}></div></div>
             <div class="progress-meta">
               <span>{progress?.message ?? '排队中'}</span>
-              <span class="mono">{progress?.progress ?? 0}%</span>
+              <span class="mono">{Math.round((progress?.progress ?? 0) * 100)}%</span>
             </div>
           </div>
 
@@ -828,8 +948,32 @@
             {/each}
           </ol>
 
+          {#if running}
+            <p class="activity">
+              最后活动：{idleSeconds}s 前
+              {#if idleSeconds >= 15}
+                <span class="activity-note">模型还在生成；断点已保存，可以继续等，也可以中断后再续。</span>
+              {:else}
+                <span class="activity-note">抽取按批记录游标，中断后可继续，不会重复计费。</span>
+              {/if}
+            </p>
+            <button
+              class="btn btn-ghost btn-sm stop-btn"
+              type="button"
+              disabled={!jobId}
+              onclick={cancelImport}
+            >
+              停止并保留断点
+            </button>
+          {/if}
           {#if running}<div class="weaving" aria-hidden="true"></div>{/if}
-          <p class="hint center">抽取按章记录游标，中断后可继续，不会重复计费。</p>
+          <AgentThoughts
+            lines={runThoughts}
+            active={running}
+            title="抽取过程 · Agent 思考与心跳"
+            empty={running ? '正在整理章节，第一批思考马上到…' : '还没有记录。'}
+            maxHeight={340}
+          />
         {:else}
           <div class="done-block">
             <p class="done-title">导入已完成</p>
@@ -1056,8 +1200,17 @@
   .plan-badges {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     justify-content: flex-end;
     gap: 5px;
+  }
+
+  .plan-cost {
+    font-family: var(--sans);
+    font-size: 10px;
+    letter-spacing: 0.04em;
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
   }
 
   .plan-title {
@@ -1526,6 +1679,36 @@
     font-family: var(--sans);
     font-size: 11px;
     color: var(--ink-2);
+  }
+
+  .activity {
+    margin: 10px 0 0;
+    font-family: var(--sans);
+    font-size: 10.5px;
+    line-height: 1.7;
+    color: var(--ink-3);
+  }
+
+  .activity-note {
+    display: block;
+    color: var(--ink-2);
+  }
+
+  .thought-state {
+    margin: 8px 0 0;
+    font-family: var(--sans);
+    font-size: 10.5px;
+    color: var(--ink-3);
+  }
+
+  .thought-hint {
+    opacity: 0.75;
+  }
+
+  .stop-btn {
+    align-self: flex-start;
+    margin-top: 6px;
+    color: var(--ink-3);
   }
 
   .stage-list {

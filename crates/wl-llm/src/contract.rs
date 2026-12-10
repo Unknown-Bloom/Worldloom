@@ -442,6 +442,8 @@ pub struct JsonResponse {
     pub repairs: u32,
     /// 是否走了「首个平衡块兜底」（严格解析失败但兜底通过）。
     pub degraded: bool,
+    /// 各次尝试里模型返回的思考内容（已拼接）。
+    pub reasoning: String,
 }
 
 /// 执行带 schema 校验与自愈的补全。
@@ -467,6 +469,7 @@ pub async fn complete_json(
     let mut repairs = 0u32;
     let attempts = req.max_repairs.saturating_add(1);
     let mut last_raw = String::new();
+    let mut reasoning = String::new();
 
     for attempt in 0..attempts {
         let response = provider.complete(completion.clone()).await?;
@@ -476,6 +479,12 @@ pub async fn complete_json(
         usage.completion_tokens = usage
             .completion_tokens
             .saturating_add(response.usage.completion_tokens);
+        if let Some(thought) = response.reasoning.as_deref().filter(|s| !s.trim().is_empty()) {
+            if !reasoning.is_empty() {
+                reasoning.push_str("\n\n");
+            }
+            reasoning.push_str(thought);
+        }
         last_raw = response.text.clone();
 
         match parse_and_validate(&req.schema, &response.text) {
@@ -486,6 +495,7 @@ pub async fn complete_json(
                     usage,
                     repairs,
                     degraded: false,
+                    reasoning,
                 })
             }
             Err(errors) => {
@@ -513,6 +523,7 @@ pub async fn complete_json(
                     usage,
                     repairs,
                     degraded: true,
+                    reasoning,
                 });
             }
         }
@@ -765,6 +776,7 @@ mod tests {
                     completion_tokens: 1,
                 },
                 finish_reason: Some("stop".into()),
+                reasoning: None,
                 latency_ms: 0,
             })
         }

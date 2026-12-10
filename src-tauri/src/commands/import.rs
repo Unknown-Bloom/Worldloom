@@ -12,14 +12,15 @@
 //! 每次都让前端重传几十兆字节并不现实。
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter, State};
-use wl_agents::{AgentCtx, ImportFileRole, ImportPlanOutput};
+use tauri::{AppHandle, Emitter, Manager, State};
+use wl_agents::{AgentCtx, ImportFileRole, ImportPlanOutput, ToolEvent, ToolObserver};
 use wl_core::{EntityKind, EntryMode, World};
 use wl_engine::EventSink;
 use wl_ingest::{count_words_zh, parse_bytes, split, SplitOptions};
@@ -40,6 +41,99 @@ const SAMPLE_CHARS: usize = 700;
 const BRIEF_MAX_FILES: usize = 40;
 
 // ---------------------------------------------------------------------------
+// 实时事件：规划/切章阶段也把 Agent 的动作与思考推给界面
+// ---------------------------------------------------------------------------
+
+/// 发一条导入思考事件。`scope` 取 `plan`（规划/切章）或 `run`（抽取）。
+#[allow(clippy::too_many_arguments)]
+fn emit_thought(
+    app: &AppHandle,
+    scope: &str,
+    agent: &str,
+    stage: &str,
+    kind: &str,
+    step: u32,
+    title: &str,
+    detail: &str,
+) {
+    let _ = app.emit(
+        "import://thought",
+        json!({
+            "ts": chrono::Local::now().format("%H:%M:%S").to_string(),
+            "scope": scope,
+            "agent": agent,
+            "stage": stage,
+            "kind": kind,
+            "step": step,
+            "title": title,
+            "detail": detail
+        }),
+    );
+}
+
+/// 把工具循环事件翻译成前端事件。
+fn tool_observer(app: &AppHandle, agent: &str, show_thinking: bool) -> ToolObserver {
+    let app = app.clone();
+    let agent = agent.to_string();
+    Arc::new(move |event: ToolEvent| {
+        if !show_thinking && matches!(event.kind.as_str(), "thought" | "reasoning") {
+            return;
+        }
+        emit_thought(
+            &app,
+            "plan",
+            &agent,
+            "split",
+            &event.kind,
+            event.step,
+            &event.title,
+            &event.detail,
+        );
+    })
+}
+
+/// 在模型调用期间定时发心跳，避免界面以为卡死。
+fn spawn_heartbeat(
+    app: &AppHandle,
+    scope: &str,
+    agent: &str,
+    stage: &str,
+    label: String,
+) -> Arc<AtomicBool> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = stop.clone();
+    let app = app.clone();
+    let agent = agent.to_string();
+    let stage = stage.to_string();
+    let scope = scope.to_string();
+    tauri::async_runtime::spawn(async move {
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(5));
+        ticker.tick().await;
+        let started = std::time::Instant::now();
+        while !flag.load(Ordering::SeqCst) {
+            ticker.tick().await;
+            if flag.load(Ordering::SeqCst) {
+                break;
+            }
+            emit_thought(
+                &app,
+                &scope,
+                &agent,
+                &stage,
+                "heartbeat",
+                0,
+                &label,
+                &format!(
+                    "已等待 {} 秒，模型仍在生成；中断后可从断点继续。",
+                    started.elapsed().as_secs()
+                ),
+            );
+        }
+    });
+    stop
+}
+
+// ---------------------------------------------------------------------------
 // 会话缓存
 // ---------------------------------------------------------------------------
 
@@ -48,6 +142,10 @@ const BRIEF_MAX_FILES: usize = 40;
 pub struct ChapterRegion {
     pub title: String,
     pub start_line: u32,
+    /// 结束行（含）；`None` 表示由下一章起点或文件末尾决定。
+    pub end_line: Option<u32>,
+    /// 结构层级，仅用于展示。
+    pub level: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -87,6 +185,8 @@ pub struct ImportSession {
     pub warnings: Vec<String>,
     /// 设定集合并上限（字数），来自设置页。
     pub max_settings_chars: usize,
+    /// 规划 + 切章已经花掉的费用（人民币）。
+    pub plan_cost: f64,
     pub created_at: std::time::Instant,
 }
 
@@ -141,6 +241,8 @@ pub struct PlanChapterView {
     pub word_count: usize,
     pub draft: bool,
     pub source_file: String,
+    /// 结构层级（1 为最外层），仅用于展示。
+    pub level: u32,
 }
 
 #[derive(Debug, Serialize)]
@@ -160,6 +262,8 @@ pub struct ImportPlanView {
     pub warnings: Vec<String>,
     pub used_agent: bool,
     pub agent_split: bool,
+    /// 规划与切章阶段的花费。
+    pub plan_cost: f64,
 }
 
 struct BuiltChapter {
@@ -169,6 +273,7 @@ struct BuiltChapter {
     word_count: usize,
     draft: bool,
     source_file: String,
+    level: u32,
 }
 
 struct BuiltPreview {
@@ -291,18 +396,31 @@ pub async fn import_run(
 
     let settings = Settings::load(&state.db)?;
     let provider = crate::providers::build(&settings).map_err(AppError::bad_request)?;
+    let settings_text = settings_text.unwrap_or_default();
+    let checkpoint_path = import_checkpoint_path(
+        &app,
+        &checkpoint_key(
+            &world_id,
+            &chapters,
+            &settings_text,
+            settings.import.batch_chapters as usize,
+            &settings.provider.model,
+        ),
+    );
     let job_id = spawn_import_job(
-        app,
+        app.clone(),
         state.db.clone(),
         state.jobs.clone(),
         world_id,
         chapters,
-        settings_text.unwrap_or_default(),
+        settings_text,
         provider,
         settings.provider.model.clone(),
-        settings.profiles(),
+        settings.import_profiles(),
         settings.import.max_output_tokens,
         settings.import.batch_chapters as usize,
+        checkpoint_path,
+        settings.import.show_thinking,
     );
     Ok(json!({ "jobId": job_id }))
 }
@@ -313,6 +431,7 @@ pub async fn import_run(
 
 #[tauri::command]
 pub async fn import_plan(
+    app: AppHandle,
     state: State<'_, AppState>,
     files: Vec<ImportFileInput>,
     hint: Option<String>,
@@ -342,6 +461,8 @@ pub async fn import_plan(
     let mut meta = heuristic_meta(&cached, &hint);
     let mut used_agent = false;
     let mut agent_split = false;
+    let mut plan_cost = 0.0f64;
+    let show_thinking = settings.import.show_thinking;
 
     if use_agent.unwrap_or(true) {
         if crate::providers::is_mock(&settings) {
@@ -350,23 +471,88 @@ pub async fn import_plan(
             match crate::providers::build(&settings) {
                 Ok(provider) => {
                     let mut ctx = AgentCtx::new(provider.as_ref(), &settings.provider.model)
-                        .with_profiles(settings.profiles());
+                        .with_profiles(settings.import_profiles());
                     ctx.temperature = 0.2;
                     ctx.max_tokens = settings.import.max_output_tokens.max(512);
-                    match wl_agents::plan_import(&ctx, &build_brief(&cached), &hint).await {
+                    emit_thought(
+                        &app,
+                        "plan",
+                        "Librarian",
+                        "plan",
+                        "thinking",
+                        0,
+                        "开始阅读文件",
+                        &format!("共 {} 个文件，先分清设定集、正文与草稿。", cached.len()),
+                    );
+                    let stop = spawn_heartbeat(
+                        &app,
+                        "plan",
+                        "Librarian",
+                        "plan",
+                        "Librarian 正在规划".into(),
+                    );
+                    let planned = wl_agents::plan_import(&ctx, &build_brief(&cached), &hint).await;
+                    stop.store(true, Ordering::SeqCst);
+                    match planned {
                         Ok(out) => {
                             used_agent = true;
+                            let notes = out.notes.clone();
                             merge_agent_plan(&mut meta, &mut cached, out);
+                            emit_thought(
+                                &app,
+                                "plan",
+                                "Librarian",
+                                "plan",
+                                "done",
+                                0,
+                                "文件归类完成",
+                                &format!("{}；{}", meta.title, notes),
+                            );
                         }
-                        Err(e) => warnings.push(format!("Agent 规划失败，已按本地规则整理：{e}")),
+                        Err(e) => {
+                            warnings.push(format!("Agent 规划失败，已按本地规则整理：{e}"));
+                            emit_thought(
+                                &app,
+                                "plan",
+                                "Librarian",
+                                "plan",
+                                "error",
+                                0,
+                                "Agent 规划失败",
+                                &e.to_string(),
+                            );
+                        }
+                    }
+                    for t in ctx.take_traces() {
+                        let usage = wl_llm::Usage {
+                            prompt_tokens: t.prompt_tokens,
+                            completion_tokens: t.completion_tokens,
+                        };
+                        plan_cost += wl_llm::cost_cny(&t.model, usage);
+                        if !show_thinking || t.reasoning.trim().is_empty() {
+                            continue;
+                        }
+                        emit_thought(
+                            &app,
+                            "plan",
+                            "Librarian",
+                            "plan",
+                            "thought",
+                            0,
+                            "Librarian 的思考",
+                            &t.reasoning,
+                        );
                     }
                     if cached.iter().any(|f| {
                         matches!(f.role, ImportFileRole::Manuscript | ImportFileRole::Draft)
                     }) {
                         agent_split = plan_chapters_with_agent(
+                            &app,
                             &ctx,
                             &mut cached,
                             settings.import.max_split_files,
+                            show_thinking,
+                            &mut plan_cost,
                             &mut warnings,
                         )
                         .await;
@@ -385,6 +571,7 @@ pub async fn import_plan(
         agent_split,
         warnings,
         max_settings_chars: settings.import.max_settings_chars,
+        plan_cost,
         created_at: std::time::Instant::now(),
     });
     let session_id = format!("import_{}", uuid::Uuid::new_v4().simple());
@@ -463,8 +650,18 @@ pub async fn import_run_plan(
 
     let settings = Settings::load(&state.db)?;
     let provider = crate::providers::build(&settings).map_err(AppError::bad_request)?;
+    let checkpoint_path = import_checkpoint_path(
+        &app,
+        &checkpoint_key(
+            &world_id,
+            &chapters,
+            &settings_text,
+            settings.import.batch_chapters as usize,
+            &settings.provider.model,
+        ),
+    );
     let job_id = spawn_import_job(
-        app,
+        app.clone(),
         state.db.clone(),
         state.jobs.clone(),
         world_id,
@@ -472,11 +669,46 @@ pub async fn import_run_plan(
         settings_text,
         provider,
         settings.provider.model.clone(),
-        settings.profiles(),
+        settings.import_profiles(),
         settings.import.max_output_tokens,
         settings.import.batch_chapters as usize,
+        checkpoint_path,
+        settings.import.show_thinking,
     );
     Ok(json!({ "jobId": job_id }))
+}
+
+/// 断点文件路径：应用私有目录 + 内容指纹。
+fn import_checkpoint_path(app: &AppHandle, key: &str) -> Option<PathBuf> {
+    app.path()
+        .app_data_dir()
+        .ok()
+        .map(|dir| dir.join("import-checkpoints").join(format!("{key}.json")))
+}
+
+/// 断点键：内容指纹而不是随机 session id。
+///
+/// 这样即便 App 重启、重新选同一摞文件、Agent 切出同样的章节，也能找到上次的断点。
+fn checkpoint_key(
+    world_id: &str,
+    chapters: &[wl_engine::ImportChapter],
+    settings_text: &str,
+    batch_chapters: usize,
+    model: &str,
+) -> String {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(world_id.as_bytes());
+    hasher.update(model.as_bytes());
+    hasher.update(&(batch_chapters as u64).to_le_bytes());
+    hasher.update(settings_text.as_bytes());
+    for chapter in chapters {
+        hasher.update(&chapter.idx.to_le_bytes());
+        hasher.update(chapter.title.as_bytes());
+        hasher.update(&[u8::from(chapter.draft)]);
+        hasher.update(chapter.body.as_bytes());
+    }
+    let hash = hasher.finalize().to_hex().to_string();
+    format!("import-{}", &hash[..32])
 }
 
 fn get_session(state: &AppState, id: &str) -> Result<Arc<ImportSession>, AppError> {
@@ -696,7 +928,8 @@ fn is_heading_line(line: &str) -> bool {
     });
     matches!(
         rest.chars().next(),
-        Some('章') | Some('回') | Some('节') | Some('卷') | Some('幕')
+        Some('章') | Some('回') | Some('节') | Some('卷') | Some('幕') | Some('篇')
+            | Some('部') | Some('集') | Some('折') | Some('话') | Some('日')
     )
 }
 
@@ -1090,13 +1323,13 @@ fn find_file_index(files: &[CachedFile], path: &str) -> Option<usize> {
 // 预览与落库
 // ---------------------------------------------------------------------------
 
-const MAX_SPLIT_CANDIDATES: usize = 800;
-const MAX_SPLIT_CANDIDATE_CHARS: usize = 30_000;
-
 async fn plan_chapters_with_agent(
+    app: &AppHandle,
     ctx: &AgentCtx<'_>,
     files: &mut [CachedFile],
     max_split_files: usize,
+    show_thinking: bool,
+    plan_cost: &mut f64,
     warnings: &mut Vec<String>,
 ) -> bool {
     let mut any = false;
@@ -1117,69 +1350,164 @@ async fn plan_chapters_with_agent(
         if total_lines < 2 {
             continue;
         }
-        let (candidates, valid) = candidate_lines(&f.text);
-        if valid.len() < 2 {
-            continue;
-        }
         calls += 1;
-        match wl_agents::split_chapters(ctx, &f.key, total_lines, &candidates).await {
+        emit_thought(
+            app,
+            "plan",
+            "Editor",
+            "split",
+            "thinking",
+            0,
+            "开始切章",
+            &format!(
+                "{}（{} 行 / {} 字）：Agent 会自己读结构、决定导入层级与范围。",
+                f.key,
+                total_lines,
+                f.word_count
+            ),
+        );
+        let observer = tool_observer(app, "Editor", show_thinking);
+        let result = wl_agents::split_chapters(ctx, &f.key, &f.text, Some(&observer)).await;
+        // 工具循环每一轮都会留下 trace；统一结算，规划页能看到这笔钱花在哪。
+        let traces = ctx.take_traces();
+        let mut tokens = 0u32;
+        let mut spend = 0.0f64;
+        for t in &traces {
+            let usage = wl_llm::Usage {
+                prompt_tokens: t.prompt_tokens,
+                completion_tokens: t.completion_tokens,
+            };
+            spend += wl_llm::cost_cny(&t.model, usage);
+            tokens += t.prompt_tokens + t.completion_tokens;
+        }
+        *plan_cost += spend;
+        if !traces.is_empty() {
+            emit_thought(
+                app,
+                "plan",
+                "Editor",
+                "split",
+                "done",
+                0,
+                "切章调用完成",
+                &format!(
+                    "{}：{} 轮调用，{tokens} tokens，¥{spend:.4}",
+                    f.key,
+                    traces.len()
+                ),
+            );
+        }
+        match result {
             Ok(out) => {
-                let regions = normalize_regions(out, &valid, &f.name);
+                let notes = out.notes.clone();
+                let regions = normalize_regions(out, total_lines, &f.name);
                 if regions.is_empty() {
-                    warnings.push(format!("{}：Agent 没给出可用章节起点，改用正则", f.key));
+                    warnings.push(format!("{}：Agent 没给出可用章节区间，改用正则", f.key));
+                    emit_thought(
+                        app,
+                        "plan",
+                        "Editor",
+                        "split",
+                        "error",
+                        0,
+                        "切章结果不可用",
+                        &format!("{}：没有合法区间，已回退正则", f.key),
+                    );
                 } else {
+                    emit_thought(
+                        app,
+                        "plan",
+                        "Editor",
+                        "split",
+                        "done",
+                        0,
+                        "切章完成",
+                        &format!(
+                            "{}：{} 个导入单元{}",
+                            f.key,
+                            regions.len(),
+                            if notes.trim().is_empty() {
+                                String::new()
+                            } else {
+                                format!("（{notes}）")
+                            }
+                        ),
+                    );
                     f.regions = Some(regions);
                     any = true;
                 }
             }
-            Err(e) => warnings.push(format!("{}：Agent 切章失败，改用正则（{e}）", f.key)),
+            Err(e) => {
+                warnings.push(format!("{}：Agent 切章失败，改用正则（{e}）", f.key));
+                emit_thought(
+                    app,
+                    "plan",
+                    "Editor",
+                    "split",
+                    "error",
+                    0,
+                    "切章失败",
+                    &format!("{}：{e}", f.key),
+                );
+            }
         }
     }
     any
 }
 
-/// 候选行 = 非空且不太长的行。章节标题/分段标记几乎都在这里，
-/// 又不用把整本正文都塞给模型。
-fn candidate_lines(text: &str) -> (String, Vec<u32>) {
-    let mut out = String::new();
-    let mut valid = Vec::new();
-    for (i, line) in text.lines().enumerate() {
-        let t = line.trim();
-        if t.is_empty() || t.chars().count() > 80 {
-            continue;
-        }
-        if valid.len() >= MAX_SPLIT_CANDIDATES || out.chars().count() >= MAX_SPLIT_CANDIDATE_CHARS {
-            break;
-        }
-        out.push_str(&format!("{}|{}\n", i + 1, t));
-        valid.push((i + 1) as u32);
-    }
-    (out, valid)
-}
-
+/// 归一化 Agent 返回的区间：
+/// - 行号必须在文件范围内，按 start_line 升序；
+/// - 每章结束行取 `end_line` 与「下一章起点 - 1」的较小值，不重叠；
+/// - 模型没给标题时用文件名/序号兜底。
 fn normalize_regions(
     out: wl_agents::ChapterSplitOutput,
-    valid_lines: &[u32],
+    total_lines: usize,
     file_name: &str,
 ) -> Vec<ChapterRegion> {
     let mut picked: Vec<ChapterRegion> = Vec::new();
     for item in out.chapters {
-        if !valid_lines.contains(&item.start_line) {
+        let start = item.start_line as usize;
+        if start == 0 || start > total_lines {
             continue;
         }
         if picked.iter().any(|r| r.start_line == item.start_line) {
             continue;
         }
+        let end = item
+            .end_line
+            .map(|v| v as usize)
+            .filter(|v| *v >= start)
+            .map(|v| v.min(total_lines));
         let title = item.title.trim().to_string();
         picked.push(ChapterRegion {
             title,
             start_line: item.start_line,
+            end_line: end.map(|v| v as u32),
+            level: item.level.unwrap_or(1).clamp(1, 9),
         });
-        if picked.len() >= 500 {
+        if picked.len() >= 2_000 {
             break;
         }
     }
     picked.sort_by_key(|r| r.start_line);
+    for i in 0..picked.len() {
+        let next_start = picked.get(i + 1).map(|r| r.start_line);
+        if let Some(next_start) = next_start {
+            let limit = next_start.saturating_sub(1);
+            let end = picked[i]
+                .end_line
+                .unwrap_or(limit)
+                .min(limit)
+                .max(picked[i].start_line);
+            picked[i].end_line = Some(end);
+        } else if picked[i].end_line.is_none() {
+            picked[i].end_line = Some(total_lines.min(u32::MAX as usize) as u32);
+        }
+        picked[i].end_line = picked[i]
+            .end_line
+            .map(|end| end.min(total_lines.min(u32::MAX as usize) as u32));
+    }
+    picked.retain(|r| r.end_line.is_some_and(|end| end >= r.start_line));
     let single = picked.len() == 1;
     for (i, r) in picked.iter_mut().enumerate() {
         if r.title.is_empty() {
@@ -1280,9 +1608,14 @@ fn build_preview(
                         let start = (region.start_line as usize)
                             .saturating_sub(1)
                             .min(lines.len());
-                        let end = regions
-                            .get(ri + 1)
-                            .map(|r| (r.start_line as usize).saturating_sub(1))
+                        let end = region
+                            .end_line
+                            .map(|v| v as usize)
+                            .or_else(|| {
+                                regions
+                                    .get(ri + 1)
+                                    .map(|r| (r.start_line as usize).saturating_sub(1))
+                            })
                             .unwrap_or(lines.len())
                             .min(lines.len());
                         if end <= start {
@@ -1310,6 +1643,7 @@ fn build_preview(
                             body,
                             draft,
                             source_file: f.key.clone(),
+                            level: region.level,
                         });
                     }
                     continue;
@@ -1346,6 +1680,7 @@ fn build_preview(
                     body: c.body,
                     draft,
                     source_file: f.key.clone(),
+                    level: 1,
                 });
             }
         }
@@ -1438,6 +1773,7 @@ fn plan_view(
                 word_count: c.word_count,
                 draft: c.draft,
                 source_file: c.source_file.clone(),
+                level: c.level,
             })
             .collect(),
         settings_text: built.settings_text,
@@ -1445,6 +1781,7 @@ fn plan_view(
         warnings: built.warnings,
         used_agent: session.used_agent,
         agent_split: session.agent_split,
+        plan_cost: session.plan_cost,
     }
 }
 
@@ -1529,9 +1866,12 @@ fn spawn_import_job(
     agents: wl_agents::AgentProfiles,
     max_output_tokens: u32,
     batch_chapters: usize,
+    checkpoint_path: Option<PathBuf>,
+    show_thinking: bool,
 ) -> String {
     let (job_id, cancel) = jobs.create("import", &world_id);
     let job = job_id.clone();
+    let resumable = checkpoint_path.is_some();
 
     tauri::async_runtime::spawn(async move {
         let before = entity_counts(&db, &world_id);
@@ -1561,6 +1901,8 @@ fn spawn_import_job(
             budget_cny: 0.0,
             max_output_tokens,
             batch_chapters,
+            checkpoint_path,
+            show_thinking,
         };
         match wl_engine::run_import(deps, opts).await {
             Ok(report) => {
@@ -1574,7 +1916,11 @@ fn spawn_import_job(
                 // 必须让前端知道失败了，否则进度条永远停在原地。
                 let _ = app.emit(
                     "job://error",
-                    json!({ "jobId": job, "message": err.to_string() }),
+                    json!({
+                        "jobId": job,
+                        "message": err.to_string(),
+                        "resumable": resumable
+                    }),
                 );
             }
         }
@@ -1790,6 +2136,7 @@ mod tests {
             agent_split: false,
             warnings: Vec::new(),
             max_settings_chars: 60_000,
+            plan_cost: 0.0,
             created_at: std::time::Instant::now(),
         };
         let built = build_preview(&session, &HashMap::new(), None, &[]);
@@ -1814,10 +2161,14 @@ mod tests {
             ChapterRegion {
                 title: "第一章程 —— 告诉我，你的理想".into(),
                 start_line: 5,
+                end_line: Some(7),
+                level: 1,
             },
             ChapterRegion {
                 title: "第二章程 —— 门".into(),
                 start_line: 8,
+                end_line: Some(9),
+                level: 1,
             },
         ]);
         let session = ImportSession {
@@ -1828,6 +2179,7 @@ mod tests {
             agent_split: true,
             warnings: Vec::new(),
             max_settings_chars: 60_000,
+            plan_cost: 0.0,
             created_at: std::time::Instant::now(),
         };
         let built = build_preview(&session, &HashMap::new(), None, &[]);

@@ -8,6 +8,18 @@ pub enum EngineEvent {
         tokens: u32,
         ms: u64,
     },
+    /// Agent 的思考过程（推理模型返回的 reasoning）或工具动作。
+    Thought {
+        agent: String,
+        /// `plan` / `extract` / `reconcile` / `tool`
+        stage: String,
+        /// `thought` / `action` / `heartbeat` / `done`
+        kind: String,
+        /// 短标题。
+        title: String,
+        /// 详细信息。
+        detail: String,
+    },
     Progress {
         stage: String,
         progress: f32,

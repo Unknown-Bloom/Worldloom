@@ -37,6 +37,17 @@ impl EventSink for CliSink {
                     println!("  · {agent:<10} {action}  ({tokens} tok / {ms} ms)");
                 }
             }
+            EngineEvent::Thought {
+                agent,
+                stage,
+                title,
+                detail,
+                ..
+            } => {
+                if !self.quiet {
+                    println!("  ¤ {agent} [{stage}] {title}：{detail}");
+                }
+            }
             EngineEvent::Progress {
                 stage,
                 progress,
@@ -230,6 +241,8 @@ async fn demo(out: PathBuf, chapters: u32) -> Result<()> {
             budget_cny: 0.0,
             max_output_tokens: 8192,
             batch_chapters: 3,
+            checkpoint_path: None,
+            show_thinking: true,
         },
     )
     .await
@@ -373,6 +386,8 @@ async fn import_file(
             budget_cny: 0.0,
             max_output_tokens: 8192,
             batch_chapters: 3,
+            checkpoint_path: None,
+            show_thinking: true,
         },
     )
     .await?;

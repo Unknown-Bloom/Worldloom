@@ -531,11 +531,29 @@ pub fn chapter_split() -> Value {
                     "required": ["title", "start_line"],
                     "properties": {
                         "title": {"type": "string"},
-                        "start_line": {"type": "integer", "minimum": 1}
+                        "start_line": {"type": "integer", "minimum": 1},
+                        "end_line": {"type": "integer", "minimum": 1},
+                        "level": {"type": "integer", "minimum": 1, "maximum": 9}
                     }
                 }
             },
             "notes": {"type": "string"}
+        }
+    })
+}
+
+/// 工具循环的一轮动作（不是最终切章结果）。
+pub fn tool_action() -> Value {
+    json!({
+        "type": "object",
+        "required": ["action"],
+        "properties": {
+            "thought": {"type": "string"},
+            "action": {
+                "type": "string",
+                "enum": ["read_lines", "search_text", "finish"]
+            },
+            "args": {"type": "object"}
         }
     })
 }

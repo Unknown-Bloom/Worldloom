@@ -25,6 +25,7 @@ pub mod import;
 pub mod judge;
 pub mod prompts;
 pub mod schema;
+pub mod tools;
 pub mod types;
 
 mod text_util;
@@ -43,6 +44,10 @@ pub use fixtures::mock_fixtures;
 pub use import::{batch_chapters, extract_batch, plan_import, reconcile, split_chapters};
 pub use judge::{judge, GateInput};
 pub use text_util::line_number;
+pub use tools::{
+    run_tool_loop, with_heartbeat, AgentToolbox, TextWindow, ToolEvent, ToolLoopOutput,
+    ToolObserver, ToolOutcome,
+};
 pub use types::*;
 
 /// Agent 层统一错误。

@@ -610,8 +610,31 @@
         </div>
       </div>
 
+      <div class="field">
+        <label for="import-thinking">导入思考强度</label>
+        <select id="import-thinking" class="input" bind:value={settings.import.thinking}>
+          <option value="">跟随各 Agent 设置</option>
+          {#each thinkingOptions as option (option.value)}
+            <option value={option.value}>{option.label} · {option.hint}</option>
+          {/each}
+        </select>
+        <span class="hint">对 Librarian / Editor / ImportExtract / Reconcile 生效；留空则用各 Agent 自己的强度。</span>
+      </div>
+
+      <div class="field">
+        <span class="field-label">思维链</span>
+        <label class="check-row">
+          <input type="checkbox" bind:checked={settings.import.showThinking} />
+          <span>
+            在导入页显示 Agent 的思考过程与工具动作
+            <em>关闭后仍会显示进度、心跳和工具调用，只是不展示模型 reasoning。</em>
+          </span>
+        </label>
+      </div>
+
       <p class="hint">
-        角色设定写得多，就把输出 token 与设定集上限调高；最终仍受模型自身的上下文/输出上限约束。
+        角色设定写得多，或开启思考后正文被截断，就把输出 token 上限调高（最高 131072）；
+        最终仍受模型自身的上下文/输出上限约束。
       </p>
     </section>
 
@@ -985,6 +1008,34 @@
     font-family: var(--sans);
     font-size: 9.5px;
     line-height: 1.6;
+    color: var(--ink-3);
+  }
+
+  .check-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    padding: 9px 11px;
+    border: 1px solid var(--hairline);
+    border-radius: 2px;
+    cursor: pointer;
+    font-family: var(--sans);
+    font-size: 12px;
+    line-height: 1.7;
+    color: var(--ink);
+  }
+
+  .check-row input {
+    margin-top: 3px;
+    accent-color: var(--cinnabar);
+  }
+
+  .check-row em {
+    display: block;
+    margin-top: 2px;
+    font-style: normal;
+    font-size: 10px;
+    line-height: 1.7;
     color: var(--ink-3);
   }
 

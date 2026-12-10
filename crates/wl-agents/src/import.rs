@@ -3,31 +3,54 @@
 use crate::ctx::AgentCtx;
 use crate::prompts;
 use crate::schema;
+use crate::tools::{run_tool_loop, TextWindow, ToolObserver};
 use crate::types::{ChapterSplitOutput, ImportOutput, ImportPlanOutput, ReconcileOutput};
 use crate::AgentError;
 
-/// 让 Agent 按原书结构切章。
+/// 让 Agent 用工具阅读全文、自己决定章节边界。
 ///
-/// 只给它「候选行号 + 行内容」，章节起点必须从候选行里选，避免模型编造行号。
+/// 不再限制「候选行」或固定前缀：Agent 可以先读目录、搜索关键词、分页读正文，
+/// 最后提交带起止行号的区间。工具协议见 [`prompts::SPLIT_TOOL_PROTOCOL`]。
 pub async fn split_chapters(
     ctx: &AgentCtx<'_>,
     file_name: &str,
-    total_lines: usize,
-    candidates: &str,
+    text: &str,
+    observer: Option<&ToolObserver>,
 ) -> Result<ChapterSplitOutput, AgentError> {
+    let window = TextWindow::new(file_name, text);
+    let total_lines = window.total_lines();
+    let system = match ctx.custom_prompt("chapter_split") {
+        Some(custom) => format!(
+            "{custom}\n\n{}\n\n{}",
+            prompts::SPLIT_TOOL_PROTOCOL,
+            prompts::JSON_SUFFIX
+        ),
+        None => format!(
+            "{}\n\n{}\n\n{}",
+            prompts::CHAPTER_SPLIT,
+            prompts::SPLIT_TOOL_PROTOCOL,
+            prompts::JSON_SUFFIX
+        ),
+    };
     let user = format!(
-        "【文件】{file_name}\n【总行数】{total_lines}\n\n\
-         【候选行（行号|内容）】\n{candidates}\n\n\
-         请按这本书自己的排版切章，返回章节/分段的起始行。\
-         start_line 必须是上面出现过的行号；目录、书名页、读法说明不要算作章节。"
+        "【文件】{file_name}\n【总行数】{total_lines}\n【总字数】{}\n\n\
+         请先阅读开头与目录，再抽查章节边界，最后用 finish 提交切章结果。\
+         这本书可能有实验性排版（卷/章程/日/幕混排），由你决定导入单元的层级与范围。",
+        text.chars().count()
     );
-    ctx.json(
+    let out = run_tool_loop(
+        ctx,
         "chapter_split",
-        &prompts::system("chapter_split"),
-        &user,
-        schema::chapter_split(),
+        &system,
+        user,
+        schema::tool_action(),
+        &window,
+        observer,
     )
-    .await
+    .await?;
+    serde_json::from_value(out.finish).map_err(|e| {
+        AgentError::InvalidOutput(format!("chapter_split: 切章结果无法映射: {e}"))
+    })
 }
 
 /// 导入前的规划：判断每个文件是设定集 / 正文 / 编辑区草稿，并总结书名、前提、类型与标签。
