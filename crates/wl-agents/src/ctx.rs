@@ -68,8 +68,12 @@ impl AgentTrace {
 ///
 /// 引擎 / Tauri 命令实现它把内容实时推给界面；不实现时行为与以前完全一致。
 pub trait AgentObserver: Send + Sync {
+    /// 一次 Agent 调用即将开始。没有 reasoning 的模型也能让界面看到「在请求」。
+    fn on_start(&self, _task: &str) {}
     /// `task` 是 Agent 键，`delta` 是本轮新增的思考文本。
     fn on_reasoning(&self, task: &str, delta: &str);
+    /// 把缓冲区里最后一段思考冲出去。流结束时必须调用，否则尾巴会丢。
+    fn flush(&self) {}
 }
 
 /// Agent 运行上下文：把 Provider、模型与采样参数打包，并累积 trace。
@@ -239,6 +243,9 @@ impl<'a> AgentCtx<'a> {
         messages: Vec<Message>,
         schema: Value,
     ) -> Result<(T, String), AgentError> {
+        if let Some(observer) = &self.observer {
+            observer.on_start(task);
+        }
         let caps = self.capabilities();
         let (system, response) = if caps.json_schema {
             (
@@ -309,6 +316,9 @@ impl<'a> AgentCtx<'a> {
 
     /// 纯文本调用（Writer 之外的自由文本场景，如续写范本）。
     pub async fn text(&self, task: &str, system: &str, user: &str) -> Result<String, AgentError> {
+        if let Some(observer) = &self.observer {
+            observer.on_start(task);
+        }
         let thinking = self.thinking(task);
         let completion = CompletionRequest {
             model: self.model.to_string(),

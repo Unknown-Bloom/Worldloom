@@ -447,6 +447,24 @@
           {/each}
         </div>
       </div>
+
+      <div class="field">
+        <span class="field-label">控制台协作</span>
+        <label class="check-row">
+          <input type="checkbox" bind:checked={settings.generation.showThinking} />
+          <span>
+            显示 Agent 思维链
+            <em>续写、补设定、稽核与产品经理对话时，实时显示模型的 reasoning 流；关闭后仍显示进度与日志。</em>
+          </span>
+        </label>
+        <label class="check-row">
+          <input type="checkbox" bind:checked={settings.generation.producerAuto} />
+          <span>
+            产品经理可直接派活
+            <em>你把决定权交给它、或直接下命令时，它会把任务交给对应 Agent，不必再点一次建议。</em>
+          </span>
+        </label>
+      </div>
     </section>
 
     <section class="block">

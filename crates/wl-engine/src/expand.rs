@@ -55,9 +55,15 @@ pub async fn expand_world(
     });
 
     let mut ctx = AgentCtx::new(deps.provider, deps.model).with_profiles(deps.agents.clone());
+    if let Some(observer) = &deps.observer {
+        ctx = ctx.with_observer(observer.clone());
+    }
     ctx.temperature = 0.55;
     let out: WorldExtendOutput =
         wl_agents::worldsmith(&ctx, &world, &state, &opts.instruction).await?;
+    if let Some(observer) = &ctx.observer {
+        observer.flush();
+    }
     let mut cost = 0.0f64;
     for t in ctx.take_traces() {
         let usage = wl_llm::Usage {

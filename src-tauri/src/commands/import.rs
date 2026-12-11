@@ -122,7 +122,11 @@ impl PlanObserver {
         let agent = wl_agents::prompts::meta(&task)
             .map(|m| m.name)
             .unwrap_or(task.as_str());
-        let stage = if task == "chapter_split" { "split" } else { "plan" };
+        let stage = if task == "chapter_split" {
+            "split"
+        } else {
+            "plan"
+        };
         emit_thought(
             &self.app,
             "plan",
@@ -152,8 +156,8 @@ impl wl_agents::AgentObserver for PlanObserver {
                 guard.0 = task.to_string();
             }
             guard.1.push_str(delta);
-            should_flush = guard.1.chars().count() >= 200
-                || guard.2.elapsed() >= Duration::from_millis(400);
+            should_flush =
+                guard.1.chars().count() >= 200 || guard.2.elapsed() >= Duration::from_millis(400);
         }
         if should_flush {
             self.flush();
@@ -162,7 +166,8 @@ impl wl_agents::AgentObserver for PlanObserver {
 }
 
 /// 在模型调用期间定时发心跳，避免界面以为卡死。
-fn spawn_heartbeat(    app: &AppHandle,
+fn spawn_heartbeat(
+    app: &AppHandle,
     scope: &str,
     agent: &str,
     stage: &str,
@@ -1000,8 +1005,17 @@ fn is_heading_line(line: &str) -> bool {
     });
     matches!(
         rest.chars().next(),
-        Some('章') | Some('回') | Some('节') | Some('卷') | Some('幕') | Some('篇')
-            | Some('部') | Some('集') | Some('折') | Some('话') | Some('日')
+        Some('章')
+            | Some('回')
+            | Some('节')
+            | Some('卷')
+            | Some('幕')
+            | Some('篇')
+            | Some('部')
+            | Some('集')
+            | Some('折')
+            | Some('话')
+            | Some('日')
     )
 }
 
@@ -1442,9 +1456,7 @@ async fn plan_chapters_with_agent(
             "开始切章",
             &format!(
                 "{}（{} 行 / {} 字）：Agent 会自己读结构、决定导入层级与范围。",
-                f.key,
-                total_lines,
-                f.word_count
+                f.key, total_lines, f.word_count
             ),
         );
         let observer = tool_observer(app, "Editor", show_thinking);
@@ -1792,11 +1804,7 @@ fn is_fallback_title(title: &str) -> bool {
     t.is_empty() || (t.starts_with('第') && t.ends_with('节')) || matches!(t, "按长度切分" | "片段")
 }
 
-fn cap_settings(
-    mut text: String,
-    limit: usize,
-    warnings: &mut Vec<String>,
-) -> (String, bool) {
+fn cap_settings(mut text: String, limit: usize, warnings: &mut Vec<String>) -> (String, bool) {
     if text.chars().count() > limit {
         let truncated: String = text.chars().take(limit).collect();
         text = truncated;
@@ -1972,6 +1980,7 @@ fn spawn_import_job(
             model: &model,
             temperature: 0.3,
             agents,
+            observer: None,
             sink,
             cancel,
         };

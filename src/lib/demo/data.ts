@@ -1517,7 +1517,9 @@ export function createDemoState(): DemoState {
         chapterWords: 1200,
         temperature: 0.82,
         autonomy: 'semi',
-        rewriteLimit: 2
+        rewriteLimit: 2,
+        showThinking: true,
+        producerAuto: true
       },
       audit: {
         bias: 'strict',

@@ -11,14 +11,6 @@ use crate::settings::Settings;
 use crate::sink::TauriSink;
 use crate::AppState;
 
-fn autonomy(s: &str) -> wl_engine::Autonomy {
-    match s {
-        "auto" => wl_engine::Autonomy::Auto,
-        "confirm" => wl_engine::Autonomy::Confirm,
-        _ => wl_engine::Autonomy::Semi,
-    }
-}
-
 #[tauri::command]
 pub async fn generate_start(
     app: AppHandle,
@@ -28,67 +20,15 @@ pub async fn generate_start(
     autonomy_mode: Option<String>,
     guidance: Option<String>,
 ) -> Result<Value, AppError> {
-    let world = state
-        .db
-        .get_world(&world_id)?
-        .ok_or_else(|| AppError::not_found("世界"))?;
-    let settings = Settings::load(&state.db)?;
-    let provider = crate::providers::build(&settings).map_err(AppError::bad_request)?;
-
-    let (job_id, cancel) = state.jobs.create("generate", &world_id);
-    let db = state.db.clone();
-    let jobs = state.jobs.clone();
-    let model = settings.provider.model.clone();
-    let temperature = settings.generation.temperature;
-    let target_words = settings.generation.chapter_words;
-    let rewrite_limit = settings.generation.rewrite_limit;
-    let mode = autonomy(
-        autonomy_mode
-            .as_deref()
-            .unwrap_or(&settings.generation.autonomy),
-    );
-    let agents = settings.profiles();
-    let job = job_id.clone();
-    let premise = world.premise.clone();
-
-    tauri::async_runtime::spawn(async move {
-        let sink = Arc::new(TauriSink {
-            app: app.clone(),
-            job_id: job.clone(),
-        });
-        let deps = wl_engine::EngineDeps {
-            db: &db,
-            provider: provider.as_ref(),
-            model: &model,
-            temperature,
-            agents,
-            sink,
-            cancel,
-        };
-        let opts = wl_engine::RunOptions {
-            world_id,
-            chapters,
-            autonomy: mode,
-            seed: 42,
-            target_words,
-            rewrite_limit,
-            budget_cny: 0.0,
-            guidance: guidance.unwrap_or(premise),
-        };
-        match wl_engine::run(deps, opts).await {
-            Ok(report) => {
-                tracing::info!("generate done: {:?}", report);
-            }
-            Err(err) => {
-                let _ = app.emit(
-                    "job://error",
-                    json!({ "jobId": job, "message": err.to_string() }),
-                );
-            }
-        }
-        jobs.finish(&job);
-    });
-
+    let job_id = crate::commands::dispatch::spawn_generation(
+        app,
+        state.db.clone(),
+        state.jobs.clone(),
+        world_id,
+        chapters,
+        autonomy_mode,
+        guidance.unwrap_or_default(),
+    )?;
     Ok(json!({ "jobId": job_id }))
 }
 
@@ -138,20 +78,24 @@ pub async fn audit_run(
     let agents = settings.profiles();
     let job = job_id.clone();
     let target_words = settings.generation.chapter_words as usize;
+    let show_thinking = settings.generation.show_thinking;
 
     tauri::async_runtime::spawn(async move {
-        let sink = TauriSink {
+        use wl_engine::EventSink;
+        let sink: Arc<dyn EventSink> = Arc::new(TauriSink {
             app: app.clone(),
             job_id: job.clone(),
-        };
-        use wl_engine::EventSink;
+        });
         sink.emit(wl_engine::EngineEvent::Progress {
             stage: "audit".into(),
             progress: 0.02,
             message: format!("开始稽核 · 共 {chapter_total} 章"),
             cost_cny: 0.0,
         });
-        let ctx = wl_agents::AgentCtx::new(provider.as_ref(), &model).with_profiles(agents);
+        let relay = Arc::new(wl_engine::ThoughtRelay::new(sink.clone(), show_thinking));
+        let ctx = wl_agents::AgentCtx::new(provider.as_ref(), &model)
+            .with_profiles(agents)
+            .with_observer(relay.clone());
         let lint = wl_text::LintConfig {
             target_words,
             ..Default::default()
@@ -209,6 +153,7 @@ pub async fn audit_run(
                 pending,
             });
         }
+        relay.flush_all();
         sink.emit(wl_engine::EngineEvent::Log {
             agent: "auditor".into(),
             action: format!(
@@ -246,17 +191,24 @@ pub async fn world_expand(
     let db = state.db.clone();
     let jobs = state.jobs.clone();
     let model = settings.provider.model.clone();
+    let show_thinking = settings.generation.show_thinking;
     let agents = settings.profiles();
-    let sink = Arc::new(TauriSink {
+    let sink: Arc<dyn wl_engine::EventSink> = Arc::new(TauriSink {
         app: app.clone(),
         job_id: job.clone(),
     });
+    let observer: Option<Arc<dyn wl_agents::AgentObserver>> = if show_thinking {
+        Some(Arc::new(wl_engine::ThoughtRelay::new(sink.clone(), true)))
+    } else {
+        None
+    };
     let deps = wl_engine::EngineDeps {
         db: &db,
         provider: provider.as_ref(),
         model: &model,
         temperature: 0.55,
         agents,
+        observer,
         sink,
         cancel,
     };

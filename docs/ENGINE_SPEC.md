@@ -43,14 +43,24 @@
   "reply": "先接住用户的意思，再说清下一步；不夸大、不声称已完成。",
   "suggestions": [
     {"kind": "expand_world", "label": "扩充「记忆税」", "detail": "补 3–5 条可查的规则，不改正文。",
+     "assignee": "worldsmith", "auto": true,
      "params": {"instruction": "补完征收方式与逃避后果", "focus": "世界观"}},
     {"kind": "write", "label": "续写 1 章", "detail": "顺着当前节拍写，不急着铺开。",
+     "assignee": "showrunner", "auto": false,
      "params": {"chapters": 1, "guidance": "围绕记忆税写一场交易冲突"}}
   ]
 }
 ```
-`kind ∈ {write, expand_world, review_issues, tune_style, freeform}`。Producer 只提议，不执行；
-用户点选后由前端调用 `generate_start` / `world_expand` / 页面跳转。
+`kind ∈ {write, expand_world, review_issues, tune_style, freeform}`；
+`assignee ∈ {showrunner, worldsmith, auditor, producer}`。
+Producer 给出任务单，宿主用 `wl_agents::delegate` 做确定性归一化：
+
+- `params.instruction` → `expand_world`（Worldsmith）；`params.chapters/guidance` → `write`（Showrunner）；
+- 模型写错 `kind`（例如把改设定写成 `freeform`）时，按 params / label / detail 反推真实类型；
+- 用户下命令或把决定权交给产品经理（`auto=true`）时，宿主的 `pm_chat` 会直接派发，
+  不再等用户点击；`pm_dispatch` 负责用户点选的任务。
+
+设定任务永远走 `expand_world` / Worldsmith，Producer 不得自己改 canon，也不得声称已完成。
 
 ### Worldsmith（设定扩充）
 ```json

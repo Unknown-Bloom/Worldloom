@@ -1,15 +1,22 @@
-//! 控制台产品经理（Producer）：对话历史与一轮问答。
+//! 控制台产品经理（Producer）：对话历史、一轮问答与任务派发。
 //!
-//! 这里不碰引擎 tick，也不写正文：PM 只负责把用户的话翻译成下一步选项。
-//! 真正执行（续写 / 扩充设定）由前端拿到结构化 `suggestions` 后调用现有命令。
+//! 产品经理不只给选项：它会把任务归一化、标好接手 Agent，并在用户授权
+//! （或直接下命令）时立刻派给团队。即使模型把类型写错，派发也会按
+//! `wl_agents::delegate` 的确定性规则落到正确的链路上。
+
+use std::sync::Arc;
 
 use serde_json::json;
 use tauri::{AppHandle, Emitter, State};
+use wl_agents::{delegate, ProducerSuggestion};
 use wl_core::IssueStatus;
+use wl_engine::{EventSink, ThoughtRelay};
 use wl_store::{AgentRun, PmMessage};
 
+use crate::commands::dispatch::{self, DispatchOutcome};
 use crate::error::AppError;
 use crate::settings::Settings;
+use crate::sink::TauriSink;
 use crate::AppState;
 
 const HISTORY_LIMIT: usize = 60;
@@ -35,6 +42,7 @@ pub async fn pm_chat(
     state: State<'_, AppState>,
     world_id: String,
     message: String,
+    autonomy_mode: Option<String>,
 ) -> Result<Vec<PmMessage>, AppError> {
     let message = message.trim().to_string();
     if message.is_empty() {
@@ -59,14 +67,53 @@ pub async fn pm_chat(
     let settings = Settings::load(&state.db)?;
     let provider = crate::providers::build(&settings).map_err(AppError::bad_request)?;
     let model = settings.provider.model.clone();
-    let mut ctx =
-        wl_agents::AgentCtx::new(provider.as_ref(), &model).with_profiles(settings.profiles());
+    let pm_sink: Arc<dyn EventSink> = Arc::new(TauriSink {
+        app: app.clone(),
+        job_id: "pm".into(),
+    });
+    let relay = Arc::new(ThoughtRelay::new(
+        pm_sink,
+        settings.generation.show_thinking,
+    ));
+    let mut ctx = wl_agents::AgentCtx::new(provider.as_ref(), &model)
+        .with_profiles(settings.profiles())
+        .with_observer(relay.clone());
     ctx.temperature = 0.6;
     ctx.max_tokens = 2048;
 
-    let out = wl_agents::producer(&ctx, &world, &state_data, &open_issues, &pairs, &message)
+    let mut out = wl_agents::producer(&ctx, &world, &state_data, &open_issues, &pairs, &message)
         .await
         .map_err(|e| AppError::new("producer", "产品经理没有接上话").with_detail(e.to_string()))?;
+    relay.flush_all();
+
+    // 先把类型与接单人归一化：模型写错 kind 也不会让任务掉在地上。
+    delegate::normalize_suggestions(&mut out.suggestions, &message);
+
+    // 用户把决定权交出来，或直接下了命令：产品经理自己派活。
+    let mut dispatch_note = String::new();
+    if settings.generation.producer_auto {
+        if let Some(index) = delegate::pick_auto(&message, &out.suggestions) {
+            let suggestion = out.suggestions[index].clone();
+            match dispatch::dispatch(
+                &app,
+                state.inner(),
+                &world_id,
+                suggestion,
+                &message,
+                autonomy_mode.clone(),
+            ) {
+                Ok(outcome) => {
+                    out.suggestions[index].status = "dispatched".into();
+                    out.suggestions[index].job_id = outcome.job_id.clone();
+                    dispatch_note = format!("\n\n{}", outcome.message);
+                }
+                Err(err) => {
+                    out.suggestions[index].status = "failed".into();
+                    dispatch_note = format!("\n\n想直接派出去，但没成功：{}", err.message);
+                }
+            }
+        }
+    }
 
     let suggestions = serde_json::to_value(&out.suggestions).unwrap_or_else(|_| json!([]));
     let now = chrono::Utc::now().to_rfc3339();
@@ -78,7 +125,7 @@ pub async fn pm_chat(
         suggestions: json!([]),
         created_at: now.clone(),
     };
-    let reply_text = if out.reply.trim().is_empty() {
+    let base_reply = if out.reply.trim().is_empty() {
         "我在听。你想先往哪走：继续写、补设定，还是先把问题清单过一遍？".to_string()
     } else {
         out.reply.trim().to_string()
@@ -87,7 +134,7 @@ pub async fn pm_chat(
         id: format!("pm_{}", uuid::Uuid::new_v4().simple()),
         world_id: world_id.clone(),
         role: "assistant".into(),
-        content: reply_text,
+        content: format!("{base_reply}{dispatch_note}"),
         suggestions,
         created_at: chrono::Utc::now().to_rfc3339(),
     };
@@ -130,4 +177,26 @@ pub async fn pm_chat(
     }
 
     Ok(vec![user_message, reply])
+}
+
+/// 用户点选一条建议：把任务交给对应 Agent。
+///
+/// 这里不要求前端理解 `kind` 的全部同义词——归一化在宿主完成，前端只负责显示
+/// 返回的 `assignee` 与 `jobId`。
+#[tauri::command]
+pub fn pm_dispatch(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    world_id: String,
+    suggestion: ProducerSuggestion,
+    autonomy_mode: Option<String>,
+) -> Result<DispatchOutcome, AppError> {
+    dispatch::dispatch(
+        &app,
+        state.inner(),
+        &world_id,
+        suggestion,
+        "",
+        autonomy_mode,
+    )
 }

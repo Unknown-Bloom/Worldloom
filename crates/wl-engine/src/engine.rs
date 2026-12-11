@@ -69,6 +69,8 @@ pub struct EngineDeps<'a> {
     /// 每个 Agent 的思考强度与自定义提示词；空表即全部用内置默认。
     pub agents: wl_agents::AgentProfiles,
     pub sink: Arc<dyn EventSink>,
+    /// 流式思考观察者；`None` 时不产生 Thought 事件。
+    pub observer: Option<Arc<dyn wl_agents::AgentObserver>>,
     pub cancel: Arc<AtomicBool>,
 }
 
@@ -84,6 +86,9 @@ struct Ticker<'a, 'b> {
 impl<'a, 'b> Ticker<'a, 'b> {
     fn new(deps: &'a EngineDeps<'b>, world_id: String) -> Self {
         let mut ctx = AgentCtx::new(deps.provider, deps.model).with_profiles(deps.agents.clone());
+        if let Some(observer) = &deps.observer {
+            ctx = ctx.with_observer(observer.clone());
+        }
         ctx.temperature = deps.temperature;
         Self {
             deps,
@@ -106,6 +111,9 @@ impl<'a, 'b> Ticker<'a, 'b> {
     }
 
     fn flush(&mut self) {
+        if let Some(observer) = &self.ctx.observer {
+            observer.flush();
+        }
         for t in self.ctx.take_traces() {
             let usage = wl_llm::Usage {
                 prompt_tokens: t.prompt_tokens,

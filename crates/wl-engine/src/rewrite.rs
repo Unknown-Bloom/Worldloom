@@ -104,6 +104,9 @@ pub async fn rewrite_chapter(
 
     let mut ctx =
         wl_agents::AgentCtx::new(deps.provider, deps.model).with_profiles(deps.agents.clone());
+    if let Some(observer) = &deps.observer {
+        ctx = ctx.with_observer(observer.clone());
+    }
     ctx.temperature = deps.temperature;
     let target_words = if opts.target_words > 0 {
         opts.target_words
@@ -147,6 +150,9 @@ pub async fn rewrite_chapter(
     .await?;
     crate::engine::namespace_issues(&chapter.id, &mut report.issues);
 
+    if let Some(observer) = &ctx.observer {
+        observer.flush();
+    }
     let mut cost = 0.0f64;
     for t in ctx.take_traces() {
         let usage = wl_llm::Usage {

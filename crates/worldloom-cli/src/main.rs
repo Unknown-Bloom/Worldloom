@@ -238,6 +238,7 @@ async fn demo(out: PathBuf, chapters: u32) -> Result<()> {
         model: "mock-writer",
         temperature: 0.3,
         agents: Default::default(),
+        observer: None,
         sink: sink.clone(),
         cancel: cancel.clone(),
     };
@@ -280,6 +281,7 @@ async fn demo(out: PathBuf, chapters: u32) -> Result<()> {
         model: "mock-writer",
         temperature: 0.8,
         agents: Default::default(),
+        observer: None,
         sink: sink.clone(),
         cancel,
     };
@@ -373,6 +375,7 @@ async fn import_file(
         model: "mock-writer",
         temperature: 0.3,
         agents: Default::default(),
+        observer: None,
         sink,
         cancel,
     };
@@ -422,6 +425,7 @@ async fn generate(db_path: &Path, world_id: &str, chapters: u32) -> Result<()> {
         model: "mock-writer",
         temperature: 0.8,
         agents: Default::default(),
+        observer: None,
         sink,
         cancel,
     };

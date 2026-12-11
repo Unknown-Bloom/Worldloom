@@ -58,6 +58,8 @@ fn producer() -> String {
                 "kind": "expand_world",
                 "label": "扩充「记忆税」与「缄默会」",
                 "detail": "补 3–5 条可查的规则与相关地点，不改动现有正文。",
+                "assignee": "worldsmith",
+                "auto": false,
                 "params": {
                     "instruction": "补完记忆税的征收方式、逃避后果，以及缄默会与档案库之间的制衡关系。",
                     "focus": "世界观"
@@ -67,6 +69,8 @@ fn producer() -> String {
                 "kind": "write",
                 "label": "先续写 1 章试试",
                 "detail": "用现在的设定写一章，看看读者能不能跟上。",
+                "assignee": "showrunner",
+                "auto": false,
                 "params": { "chapters": 1, "guidance": "围绕记忆税写一场具体的交易冲突" }
             }
         ]

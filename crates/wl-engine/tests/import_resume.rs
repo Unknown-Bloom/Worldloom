@@ -109,6 +109,7 @@ async fn run(
             model: "flaky",
             temperature: 0.0,
             agents: Default::default(),
+            observer: None,
             sink,
             cancel: Arc::new(AtomicBool::new(false)),
         },

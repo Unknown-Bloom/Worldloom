@@ -13,6 +13,7 @@ pub mod expand;
 pub mod import;
 pub mod map;
 pub mod rewrite;
+pub mod thoughts;
 
 pub use engine::{
     audit_latest, namespace_issues, run, AuditReportLite, Autonomy, EngineDeps, EngineError,
@@ -22,3 +23,4 @@ pub use events::{EngineEvent, EventSink, NoopSink};
 pub use expand::{expand_world, merge_expansion, ExpandOptions, ExpandReport};
 pub use import::{run_import, ImportChapter, ImportOptions, ImportReport};
 pub use rewrite::{rewrite_chapter, RewriteOptions, RewriteReport};
+pub use thoughts::ThoughtRelay;

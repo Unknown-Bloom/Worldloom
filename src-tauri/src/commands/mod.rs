@@ -1,4 +1,5 @@
 pub mod content;
+pub mod dispatch;
 pub mod import;
 pub mod issue;
 pub mod pm;

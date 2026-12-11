@@ -108,6 +108,11 @@ pub fn producer() -> Value {
                         },
                         "label": {"type": "string"},
                         "detail": {"type": "string"},
+                        "assignee": {
+                            "type": "string",
+                            "enum": ["showrunner", "worldsmith", "auditor", "producer", ""]
+                        },
+                        "auto": {"type": "boolean"},
                         "params": {
                             "type": "object",
                             "properties": {

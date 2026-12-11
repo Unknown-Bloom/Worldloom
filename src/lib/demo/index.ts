@@ -215,6 +215,19 @@ function startGenerate(worldId: string): Job {
       const line: LogLine = { ts: new Date().toISOString(), agent, action, tokens, ms };
       s.logs[worldId] = [...(s.logs[worldId] ?? []), line].slice(-160);
       emit('log://line', line);
+      emit('job://thought', {
+        jobId: job.id,
+        ts: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
+        scope: 'generate',
+        agent,
+        stage: agent,
+        kind: i === 0 ? 'thinking' : 'reasoning_delta',
+        title: i === 0 ? '请求模型' : '思考中',
+        detail:
+          i === 0
+            ? '先看这一拍要推进什么，再决定谁出手。'
+            : `${action}。检查与上一章的衔接、人物动机和伏笔，不急着把矛盾一次写完。`
+      });
       emit('job://progress', {
         jobId: job.id,
         stage: agent,
@@ -420,24 +433,28 @@ function demoPmMessages(worldId: string, message: string): PmMessage[] {
     kind: 'write',
     label: '续写 1 章',
     detail: '顺着当前节拍写下去，保留现有伏笔。',
+    assignee: 'showrunner',
     params: { chapters: 1, guidance: message }
   };
   const expandSuggestion: ProducerSuggestion = {
     kind: 'expand_world',
     label: '扩充世界观',
     detail: '补一组能马上用上的设定条目，不推进正文。',
+    assignee: 'worldsmith',
     params: { instruction: message, focus: '世界观' }
   };
   const issueSuggestion: ProducerSuggestion = {
     kind: 'review_issues',
     label: '去问题清单拍板',
     detail: '按严重度排好，等你的意见。',
+    assignee: 'auditor',
     params: {}
   };
   const styleSuggestion: ProducerSuggestion = {
     kind: 'tune_style',
     label: '调整文风与思考强度',
     detail: '到设置里改 Agent 的提示词或思考强度。',
+    assignee: 'producer',
     params: {}
   };
 
@@ -719,9 +736,43 @@ export async function demoInvoke(cmd: string, raw: Record<string, unknown>): Pro
     case 'pm_chat': {
       const worldId = String(args.worldId);
       requireWorld(worldId);
+      emit('job://thought', {
+        jobId: 'pm',
+        ts: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
+        scope: 'pm',
+        agent: 'Producer',
+        stage: 'pm',
+        kind: 'reasoning_delta',
+        title: '思考中',
+        detail: '先接住用户的意思：他想要的是下一步，而不是一堆参数。判断该续写、补设定，还是先过问题清单。'
+      });
       const messages = demoPmMessages(worldId, String(args.message ?? ''));
       s.pm[worldId] = [...(s.pm[worldId] ?? []), ...messages];
       const reply = messages.at(-1);
+      // 演示模式也走同一套「产品经理直接派活」的体验：命令句直接开工。
+      const text = String(args.message ?? '').trim();
+      const question = /[?？]|怎么|哪些|看看|要不要|能不能/.test(text);
+      const intent = /续写|写一|写两|写三|接着写/.test(text)
+        ? 'write'
+        : /补|设定|世界观|扩充|扩写|改/.test(text)
+          ? 'expand_world'
+          : '';
+      if (reply && intent && !question && s.settings.generation.producerAuto) {
+        const index = reply.suggestions.findIndex((item) => item.kind === intent);
+        if (index >= 0) {
+          const outcome = (await demoInvoke('pm_dispatch', {
+            worldId,
+            suggestion: reply.suggestions[index],
+            autonomyMode: args.autonomyMode
+          })) as { jobId: string; message: string };
+          reply.suggestions[index] = {
+            ...reply.suggestions[index],
+            status: 'dispatched',
+            jobId: outcome.jobId
+          };
+          reply.content = `${reply.content}\n\n${outcome.message}`;
+        }
+      }
       if (reply) {
         s.logs[worldId] = [
           ...(s.logs[worldId] ?? []),
@@ -736,6 +787,113 @@ export async function demoInvoke(cmd: string, raw: Record<string, unknown>): Pro
         emit('log://line', s.logs[worldId].at(-1));
       }
       return clone(messages);
+    }
+
+    case 'pm_dispatch': {
+      const worldId = String(args.worldId);
+      requireWorld(worldId);
+      const suggestion = (args.suggestion ?? {}) as ProducerSuggestion;
+      const kind = String(suggestion.kind ?? 'freeform');
+      const assignee = String(
+        suggestion.assignee ??
+          (kind === 'write'
+            ? 'showrunner'
+            : kind === 'expand_world'
+              ? 'worldsmith'
+              : kind === 'review_issues'
+                ? 'auditor'
+                : 'producer')
+      );
+      if (kind === 'write') {
+        const job = startGenerate(worldId);
+        return {
+          kind,
+          assignee,
+          jobId: job.id,
+          message: '已经交给 Showrunner 带队的写作组，写出下一章。',
+          navigate: ''
+        };
+      }
+      if (kind === 'expand_world') {
+        const instruction = String(
+          suggestion.params?.instruction ?? suggestion.detail ?? suggestion.label ?? ''
+        );
+        const job: Job = {
+          id: uid('job-expand'),
+          kind: 'expand',
+          status: 'running',
+          stage: 'worldsmith',
+          progress: 8,
+          message: 'Worldsmith 正在补设定',
+          costCny: 0
+        };
+        jobs.set(job.id, job);
+        emit('job://progress', {
+          jobId: job.id,
+          stage: 'worldsmith',
+          progress: 8,
+          message: job.message,
+          costCny: job.costCny
+        } satisfies JobProgressPayload);
+        const handle = setTimeout(async () => {
+          emit('job://thought', {
+            jobId: job.id,
+            ts: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
+            scope: 'expand',
+            agent: 'Worldsmith',
+            stage: 'worldsmith',
+            kind: 'reasoning_delta',
+            title: '思考中',
+            detail: `只补新增项，不推翻现有 canon。按「${instruction.slice(0, 40)}」拆成可查的规则与地点。`
+          });
+          await demoInvoke('world_expand', { worldId, instruction });
+          job.status = 'succeeded';
+          job.stage = 'done';
+          job.progress = 100;
+          job.message = '设定已扩充';
+          job.costCny = 0.12;
+          emit('job://progress', {
+            jobId: job.id,
+            stage: 'done',
+            progress: 100,
+            message: job.message,
+            costCny: job.costCny
+          } satisfies JobProgressPayload);
+        }, 400);
+        track(job.id, handle);
+        return {
+          kind,
+          assignee,
+          jobId: job.id,
+          message: '已经交给 Worldsmith 的设定组，按你的方向补设定。',
+          navigate: ''
+        };
+      }
+      if (kind === 'review_issues') {
+        return {
+          kind,
+          assignee,
+          jobId: '',
+          message: '我把问题清单整理好，等你去拍板。',
+          navigate: `/issues/${worldId}`
+        };
+      }
+      if (kind === 'tune_style') {
+        return {
+          kind,
+          assignee,
+          jobId: '',
+          message: '这是产品参数，需要你到设置里定。',
+          navigate: '/settings'
+        };
+      }
+      return {
+        kind: 'freeform',
+        assignee: '',
+        jobId: '',
+        message: '这条我先记下，等你给更明确的方向。',
+        navigate: ''
+      };
     }
 
     case 'world_expand': {

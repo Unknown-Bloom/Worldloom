@@ -215,6 +215,10 @@ export interface GenerationConfig {
   temperature: number;
   autonomy: Autonomy;
   rewriteLimit: number;
+  /** 控制台是否显示 Agent 的 reasoning 流。 */
+  showThinking: boolean;
+  /** 产品经理是否可以直接把任务派给团队。 */
+  producerAuto: boolean;
 }
 
 export interface AuditConfig {
@@ -267,6 +271,23 @@ export interface ProducerSuggestion {
     instruction?: string;
     focus?: string;
   };
+  /** 这张任务单交给哪个 Agent（showrunner / worldsmith / auditor / producer）。 */
+  assignee?: string;
+  /** 产品经理已决定直接派发，不再等用户点击。 */
+  auto?: boolean;
+  /** pending / dispatched / failed；只用于界面提示。 */
+  status?: string;
+  /** 派发后拿到的后台任务 id。 */
+  jobId?: string;
+}
+
+/** `pm_dispatch` 的返回值。 */
+export interface PmDispatchResult {
+  kind: string;
+  assignee: string;
+  jobId: string;
+  message: string;
+  navigate: string;
 }
 
 export interface PmMessage {
@@ -436,8 +457,8 @@ export interface JobHeartbeatPayload {
 export interface ThoughtPayload {
   jobId?: string;
   ts: string;
-  /** plan：规划与切章；run：抽取。 */
-  scope: string;
+  /** plan：规划与切章；run：抽取；pm：产品经理；generate：一拍生成。 */
+  scope?: string;
   agent: string;
   stage: string;
   /** thinking / thought / action / observation / heartbeat / done / error */

@@ -99,19 +99,29 @@ fn half() -> f32 {
 
 // ------------------------- Producer / Worldsmith -------------------------
 
-/// 产品经理给出的一个下一步选项。
+/// 产品经理给出的一个下一步选项，也是一张要派给团队的任务单。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ProducerSuggestion {
     /// `write` / `expand_world` / `review_issues` / `tune_style` / `freeform`。
-    #[serde(default)]
+    ///
+    /// 模型可能写错（比如把改设定写成 `freeform`）。宿主会用
+    /// [`crate::delegate::normalize_suggestion`] 从 params / label / detail 反推真实类型，
+    /// 保证任务仍然能派到正确的 Agent 手里。
     pub kind: String,
-    #[serde(default)]
     pub label: String,
-    #[serde(default)]
     pub detail: String,
     /// 结构化参数：write 用 chapters/guidance，expand_world 用 instruction/focus。
-    #[serde(default)]
     pub params: serde_json::Value,
+    /// 这张任务单交给谁：`showrunner` / `worldsmith` / `auditor` / `producer`。
+    /// 空串表示由宿主按 kind 推断。
+    pub assignee: String,
+    /// 产品经理已经做出决定、无需用户再点一次。宿主仍会校验设置开关与任务类型。
+    pub auto: bool,
+    /// `pending` / `dispatched`；只用于界面提示，不阻止用户再跑一次。
+    pub status: String,
+    /// 真正派出去后拿到的任务 id，界面据此接管进度。
+    pub job_id: String,
 }
 
 /// 产品经理的一次回复。

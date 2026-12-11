@@ -19,6 +19,7 @@ pub mod archivist;
 pub mod audit;
 pub mod baseline;
 pub mod ctx;
+pub mod delegate;
 pub mod fixtures;
 pub mod ids;
 pub mod import;
@@ -40,6 +41,10 @@ pub use archivist::{
 pub use audit::{audit, AuditRequest};
 pub use baseline::{build_baseline, build_baseline_scoped, resolve_seed_entities, world_scope};
 pub use ctx::{AgentCtx, AgentObserver, AgentProfile, AgentProfiles, AgentTrace};
+pub use delegate::{
+    dispatch_note, looks_like_command, normalize_suggestion, normalize_suggestions, pick_auto,
+    TaskKind,
+};
 pub use fixtures::mock_fixtures;
 pub use import::{
     batch_chapters, extract_batch, extract_batch_in_session, plan_import, reconcile, split_chapters,

@@ -131,17 +131,28 @@ pub async fn issue_rewrite(
     let db = state.db.clone();
     let jobs = state.jobs.clone();
     let model = settings.provider.model.clone();
+    let show_thinking = settings.generation.show_thinking;
     let agents = settings.profiles();
-    let sink = std::sync::Arc::new(crate::sink::TauriSink {
-        app: app.clone(),
-        job_id: job.clone(),
-    });
+    let sink: std::sync::Arc<dyn wl_engine::EventSink> =
+        std::sync::Arc::new(crate::sink::TauriSink {
+            app: app.clone(),
+            job_id: job.clone(),
+        });
+    let observer: Option<std::sync::Arc<dyn wl_agents::AgentObserver>> = if show_thinking {
+        Some(std::sync::Arc::new(wl_engine::ThoughtRelay::new(
+            sink.clone(),
+            true,
+        )))
+    } else {
+        None
+    };
     let deps = wl_engine::EngineDeps {
         db: &db,
         provider: provider.as_ref(),
         model: &model,
         temperature: settings.generation.temperature,
         agents,
+        observer,
         sink,
         cancel,
     };

@@ -8,9 +8,11 @@
     ChapterMeta,
     JobProgressPayload,
     LogLine,
+    PmDispatchResult,
     PmMessage,
     ProducerSuggestion,
     Settings,
+    ThoughtPayload,
     WorldDetail
   } from '../lib/types';
   import { invoke, listen, type UnlistenFn, errorText } from '../lib/bridge';
@@ -22,6 +24,7 @@
   import Badge from '../lib/components/Badge.svelte';
   import LogStream from '../lib/components/LogStream.svelte';
   import AgentRoster from '../lib/components/AgentRoster.svelte';
+  import AgentThoughts from '../lib/components/AgentThoughts.svelte';
   import Empty from '../lib/components/Empty.svelte';
   import Icon from '../lib/components/Icon.svelte';
 
@@ -53,6 +56,8 @@
   let agents = $state<AgentState[]>([]);
   let beat = $state<Beat | null>(null);
   let logs = $state<LogLine[]>([]);
+  let thoughts = $state<ThoughtPayload[]>([]);
+  let pmThoughts = $state<ThoughtPayload[]>([]);
   let messages = $state<PmMessage[]>([]);
   let draft = $state('');
   let loading = $state(true);
@@ -60,6 +65,7 @@
   let sending = $state(false);
   let expanding = $state(false);
   let autonomy = $state<Autonomy>('semi');
+  let showThinking = $state(true);
   let running = $state(false);
   let paused = $state(false);
   let jobId = '';
@@ -107,6 +113,17 @@
       })
     );
     unlisteners.push(
+      await listen<ThoughtPayload>('job://thought', (payload) => {
+        if (payload.jobId === 'pm') {
+          pmThoughts = appendThought(pmThoughts, payload);
+          return;
+        }
+        // 自动派发时 jobId 可能比第一批思考晚到；先收下，拿到 jobId 后再按 id 过滤。
+        if (jobId && payload.jobId && payload.jobId !== jobId) return;
+        thoughts = appendThought(thoughts, payload);
+      })
+    );
+    unlisteners.push(
       await listen<JobProgressPayload>('job://progress', (payload) => {
         // PM 的一轮对话也会发进度事件（jobId=pm），不能拿来改生成进度条。
         if (!jobId || payload.jobId !== jobId) return;
@@ -115,9 +132,11 @@
         stageText = payload.message;
         if (payload.stage === 'paused') {
           running = false;
+          expanding = false;
           paused = true;
         } else if (payload.progress >= 100) {
           running = false;
+          expanding = false;
           paused = false;
           agents = agents.map((agent) =>
             agent.status === 'idle' ? { ...agent, status: 'done' as const } : agent
@@ -147,6 +166,7 @@
       await listen<{ jobId: string; reason: string; chapter: number }>('job://paused', (payload) => {
         if (jobId && payload.jobId !== jobId) return;
         running = false;
+        expanding = false;
         paused = true;
         stageText = `第 ${payload.chapter} 章暂停：${payload.reason}`;
       })
@@ -155,6 +175,7 @@
       await listen<{ jobId: string; chapters: number; costCny: number }>('job://done', (payload) => {
         if (jobId && payload.jobId !== jobId) return;
         running = false;
+        expanding = false;
         paused = false;
         jobCost = payload.costCny;
         progressPct = 100;
@@ -162,6 +183,17 @@
         void refreshChapters();
       })
     );
+  }
+
+  /** 连续 reasoning_delta 合并成一条，避免每个 token 刷一行。 */
+  function appendThought(list: ThoughtPayload[], payload: ThoughtPayload): ThoughtPayload[] {
+    if (payload.kind === 'reasoning_delta') {
+      const last = list[list.length - 1];
+      if (last && last.kind === 'reasoning_delta' && last.agent === payload.agent) {
+        return [...list.slice(0, -1), { ...last, ts: payload.ts, detail: last.detail + payload.detail }];
+      }
+    }
+    return [...list.slice(-299), payload];
   }
 
   async function load(): Promise<void> {
@@ -182,6 +214,7 @@
       logs = state.logs;
       messages = history;
       autonomy = settingsList.generation.autonomy;
+      showThinking = settingsList.generation.showThinking ?? true;
       const written = chapterList.length;
       if (written > 0) stageText = `待命 · 已写 ${written} 章`;
       if (state.beat?.idx) stageText = `待命 · 下一拍为第 ${state.beat.idx} 章`;
@@ -217,15 +250,71 @@
     if (!content || sending) return;
     draft = '';
     sending = true;
+    pmThoughts = [];
     try {
-      const added = await invoke<PmMessage[]>('pm_chat', { worldId, message: content });
+      const added = await invoke<PmMessage[]>('pm_chat', {
+        worldId,
+        message: content,
+        autonomyMode: autonomy
+      });
       messages = [...messages, ...added];
+      adoptDispatched(added);
     } catch (error) {
       draft = content;
       toast(`产品经理没接上话：${errorText(error)}`, 'error');
     } finally {
       sending = false;
     }
+  }
+
+  /** 产品经理直接派活时，把返回的 jobId 接管过来，进度和思维链才能接上。 */
+  function adoptDispatched(added: PmMessage[]): void {
+    for (const message of added) {
+      for (const action of message.suggestions ?? []) {
+        if (action.status !== 'dispatched' || !action.jobId || action.jobId === jobId) continue;
+        jobId = action.jobId;
+        jobCost = 0;
+        progressPct = 0;
+        paused = false;
+        if (action.kind === 'expand_world') {
+          running = false;
+          expanding = true;
+          stageText = '织理已把设定任务交给 Worldsmith';
+        } else {
+          expanding = false;
+          running = true;
+          stageText = '织理已把续写任务交给写作组';
+        }
+        toast(`${action.assignee ? `已交给 ${action.assignee}` : '已交给团队'}：${action.label}`);
+        watchJob(action.jobId);
+      }
+    }
+  }
+
+  /**
+   * 自动派发的任务可能在命令返回前就跑完了（Mock 尤其快）。
+   * 补一次状态核对，避免界面一直停在「运行中」。
+   */
+  function watchJob(id: string): void {
+    setTimeout(() => {
+      void (async () => {
+        try {
+          const job = await invoke<{ running?: boolean; status?: string }>('job_status', {
+            jobId: id
+          });
+          if (!job || jobId !== id) return;
+          const active = job.running ?? job.status === 'running';
+          if (active || (!running && !expanding)) return;
+          running = false;
+          expanding = false;
+          progressPct = 100;
+          stageText = '任务已完成 · 可以继续下一步';
+          await refreshChapters();
+        } catch {
+          /* 任务可能刚被取消或已清理，下次事件会接管 */
+        }
+      })();
+    }, 1200);
   }
 
   function onComposerKey(event: KeyboardEvent): void {
@@ -237,25 +326,38 @@
 
   async function applyAction(action: ProducerSuggestion): Promise<void> {
     if (busy) return;
-    switch (action.kind) {
-      case 'write':
-        await start(
-          Math.min(5, Math.max(1, Number(action.params?.chapters) || 1)),
-          action.params?.guidance ?? ''
-        );
-        break;
-      case 'expand_world':
-        await expand(action.params?.instruction || action.detail || action.label);
-        break;
-      case 'review_issues':
-        navigate(`/issues/${worldId}`);
-        break;
-      case 'tune_style':
-        navigate('/settings');
-        break;
-      default:
-        draft = action.detail || action.label;
-        toast('已把这条建议放进输入框，你可以改完再发给我');
+    try {
+      const result = await invoke<PmDispatchResult>('pm_dispatch', {
+        worldId,
+        suggestion: action,
+        autonomyMode: autonomy
+      });
+      if (result.navigate) {
+        navigate(result.navigate);
+        return;
+      }
+      if (result.jobId) {
+        jobId = result.jobId;
+        jobCost = 0;
+        progressPct = 0;
+        paused = false;
+        if (result.kind === 'expand_world') {
+          running = false;
+          expanding = true;
+          stageText = result.assignee ? `已交给 ${result.assignee} · 正在补设定` : '正在补设定';
+        } else {
+          expanding = false;
+          running = true;
+          stageText = result.assignee ? `已交给 ${result.assignee} · 正在开写` : '正在开写';
+        }
+        toast(result.message || '任务已交给团队');
+        watchJob(result.jobId);
+        return;
+      }
+      draft = action.detail || action.label;
+      toast(result.message || '已把这条建议放进输入框，你可以改完再发给我');
+    } catch (error) {
+      toast(`派发失败：${errorText(error)}`, 'error');
     }
   }
 
@@ -283,35 +385,12 @@
     }
   }
 
-  async function expand(instruction: string): Promise<void> {
-    if (busy || !world) return;
-    expanding = true;
-    stageText = '正在扩充世界设定';
-    try {
-      const report = await invoke<{
-        summary: string;
-        entities: number;
-        facts: number;
-        hooks: number;
-      }>('world_expand', { worldId, instruction });
-      toast(
-        `设定已扩充：+${report.entities} 实体 · +${report.facts} 事实 · +${report.hooks} 伏笔`
-      );
-      stageText = '设定已扩充 · 可以继续写下一章';
-      await refreshChapters();
-    } catch (error) {
-      stageText = '扩充失败';
-      toast(`扩充失败：${errorText(error)}`, 'error');
-    } finally {
-      expanding = false;
-    }
-  }
-
   async function pause(): Promise<void> {
-    if (!running) return;
+    if (!running && !expanding) return;
     try {
       await invoke('job_cancel', { jobId });
       running = false;
+      expanding = false;
       paused = true;
       stageText = '已暂停 · 可再次开始';
     } catch (error) {
@@ -326,6 +405,7 @@
       /* 已结束的任务无需取消 */
     }
     running = false;
+    expanding = false;
     paused = false;
     jobId = '';
     progressPct = 0;
@@ -408,7 +488,17 @@
                     >
                       <span class="suggestion-mark">{actionMark(action.kind)}</span>
                       <span class="suggestion-body">
-                        <span class="suggestion-label">{action.label}</span>
+                        <span class="suggestion-label">
+                          {action.label}
+                          {#if action.assignee}
+                            <span class="suggestion-assignee">→ {action.assignee}</span>
+                          {/if}
+                          {#if action.status === 'dispatched'}
+                            <span class="suggestion-sent">已派出</span>
+                          {:else if action.status === 'failed'}
+                            <span class="suggestion-failed">派发失败</span>
+                          {/if}
+                        </span>
                         <span class="suggestion-detail">{action.detail}</span>
                       </span>
                       <span class="suggestion-go"><Icon name="arrow" size={14} /></span>
@@ -429,6 +519,18 @@
           </div>
         {/if}
       </div>
+
+      {#if showThinking && (sending || pmThoughts.length > 0)}
+        <div class="pm-thoughts">
+          <AgentThoughts
+            lines={pmThoughts}
+            active={sending}
+            title="织理的思考链"
+            empty="正在请求模型，第一段推理马上到…"
+            maxHeight={220}
+          />
+        </div>
+      {/if}
 
       <div class="composer">
         <textarea
@@ -489,13 +591,13 @@
       <div class="controls">
         <button class="btn btn-primary" type="button" disabled={busy} onclick={() => start(1)}>
           <Icon name="play" size={14} />
-          {running ? '正在跑' : '开始下一章'}
+          {running ? '正在跑' : expanding ? '补设定中' : '开始下一章'}
         </button>
-        <button class="btn" type="button" disabled={!running} onclick={pause}>
+        <button class="btn" type="button" disabled={!running && !expanding} onclick={pause}>
           <Icon name="pause" size={14} />
           暂停
         </button>
-        <button class="btn btn-danger" type="button" disabled={!running} onclick={stop}>
+        <button class="btn btn-danger" type="button" disabled={!running && !expanding} onclick={stop}>
           <Icon name="stop" size={14} />
           停止
         </button>
@@ -543,6 +645,22 @@
           <p class="beat-goal">{beat.goal}</p>
           {#if beat.note}<p class="beat-note">{beat.note}</p>{/if}
         </article>
+      {/if}
+
+      {#if showThinking}
+        <div class="drawer-block">
+          <div class="block-head">
+            <h2 class="section-title">Agent 思维链</h2>
+            <span class="live-tag" class:live={running || expanding}>{running || expanding ? 'LIVE' : 'IDLE'}</span>
+          </div>
+          <AgentThoughts
+            lines={thoughts}
+            active={running || expanding}
+            title="本轮 Agent 思考过程"
+            empty={running || expanding ? '正在请求模型，第一段推理马上到…' : '还没有思考记录。开始一章或补一次设定后，这里会显示模型的推理流。'}
+            maxHeight={360}
+          />
+        </div>
       {/if}
 
       <div class="drawer-block">
@@ -794,6 +912,34 @@
     letter-spacing: 0.02em;
   }
 
+  .suggestion-assignee {
+    margin-left: 5px;
+    font-family: var(--mono);
+    font-size: 9px;
+    letter-spacing: 0.04em;
+    color: var(--moss);
+  }
+
+  .suggestion-sent,
+  .suggestion-failed {
+    margin-left: 5px;
+    padding: 0 4px;
+    border-radius: 2px;
+    font-family: var(--sans);
+    font-size: 8.5px;
+    letter-spacing: 0.03em;
+  }
+
+  .suggestion-sent {
+    color: var(--moss);
+    border: 1px solid rgba(93, 107, 74, 0.35);
+  }
+
+  .suggestion-failed {
+    color: var(--cinnabar);
+    border: 1px solid rgba(166, 61, 47, 0.35);
+  }
+
   .suggestion-detail {
     font-family: var(--sans);
     font-size: 9.5px;
@@ -838,6 +984,10 @@
       opacity: 1;
       transform: translateY(-2px);
     }
+  }
+
+  .pm-thoughts {
+    padding: 0 14px 12px;
   }
 
   .composer {

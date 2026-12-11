@@ -28,6 +28,16 @@ pub struct GenerationConfig {
     pub temperature: f32,
     pub autonomy: String,
     pub rewrite_limit: u32,
+    /// 控制台是否显示 Agent 的 reasoning 流。
+    #[serde(default = "default_true")]
+    pub show_thinking: bool,
+    /// 产品经理是否可以直接把任务派给团队（无需用户再点一次）。
+    #[serde(default = "default_true")]
+    pub producer_auto: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -156,6 +166,8 @@ impl Default for Settings {
                 temperature: 0.85,
                 autonomy: "semi".into(),
                 rewrite_limit: 2,
+                show_thinking: true,
+                producer_auto: true,
             },
             audit: AuditConfig {
                 bias: "fluent".into(),
