@@ -18,17 +18,31 @@
   }: Props = $props();
 
   let box = $state<HTMLDivElement | null>(null);
+  /** 用户往上翻时暂停自动跟随，免得新思考把正在看的内容顶走。 */
+  let stick = $state(true);
 
   $effect(() => {
     void lines.length;
     void lines[lines.length - 1]?.detail.length;
     const node = box;
-    if (!node) return;
+    if (!node || !stick) return;
     const raf = requestAnimationFrame(() => {
       node.scrollTop = node.scrollHeight;
     });
     return () => cancelAnimationFrame(raf);
   });
+
+  function onScroll(): void {
+    const node = box;
+    if (!node) return;
+    stick = node.scrollHeight - node.scrollTop - node.clientHeight < 28;
+  }
+
+  function toBottom(): void {
+    stick = true;
+    const node = box;
+    if (node) node.scrollTop = node.scrollHeight;
+  }
 
   const kinds: Record<string, string> = {
     thinking: '请求模型',
@@ -57,9 +71,19 @@
   <div class="thought-head">
     <span class="thought-title">{title}</span>
     {#if active}<span class="live"><i aria-hidden="true"></i>进行中</span>{/if}
+    {#if !stick}
+      <button class="follow" type="button" onclick={toBottom}>回到底部</button>
+    {/if}
     <span class="thought-count">{lines.length} 条</span>
   </div>
-  <div class="box" style={`max-height:${maxHeight}px`} bind:this={box} role="log" aria-live="polite">
+  <div
+    class="box"
+    style={`max-height:${maxHeight}px`}
+    bind:this={box}
+    onscroll={onScroll}
+    role="log"
+    aria-live="polite"
+  >
     {#if lines.length === 0}
       <p class="empty">{empty}</p>
     {:else}
@@ -122,6 +146,22 @@
   .thought-count {
     color: rgba(244, 239, 228, 0.38);
     font-variant-numeric: tabular-nums;
+  }
+
+  .follow {
+    padding: 0 5px;
+    border: 1px solid rgba(169, 180, 147, 0.42);
+    border-radius: 2px;
+    background: transparent;
+    color: #a9b493;
+    font-family: var(--sans);
+    font-size: 9px;
+    letter-spacing: 0.04em;
+    cursor: pointer;
+  }
+
+  .follow:hover {
+    background: rgba(169, 180, 147, 0.12);
   }
 
   .live {

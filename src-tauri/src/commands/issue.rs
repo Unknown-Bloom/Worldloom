@@ -126,6 +126,7 @@ pub async fn issue_rewrite(
         .ok_or_else(|| AppError::bad_request("这条问题没有绑定章节"))?;
     let settings = Settings::load(&state.db)?;
     let provider = crate::providers::build(&settings).map_err(AppError::bad_request)?;
+    crate::commands::dispatch::ensure_team_idle(&state.jobs, &issue.world_id)?;
     let (job_id, cancel) = state.jobs.create("rewrite", &issue.world_id);
     let job = job_id.clone();
     let db = state.db.clone();

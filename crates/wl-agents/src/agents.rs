@@ -148,6 +148,7 @@ pub async fn producer(
     state: &WorldState,
     issues: &[Issue],
     history: &[(String, String)],
+    active_tasks: &[String],
     message: &str,
 ) -> Result<ProducerOutput, AgentError> {
     let mut brief = String::new();
@@ -226,6 +227,14 @@ pub async fn producer(
                 brief.push_str(&format!("  用户意见：{}\n", i.user_note.trim()));
             }
         }
+    }
+
+    if !active_tasks.is_empty() {
+        brief.push_str("\n【团队正在执行】\n");
+        for task in active_tasks.iter().take(6) {
+            brief.push_str(&format!("- {task}\n"));
+        }
+        brief.push_str("（这一轮不要重复派同类任务；先告诉用户在等什么。）\n");
     }
 
     let recent: Vec<&ChapterSummary> = state.summaries.iter().rev().take(3).collect();

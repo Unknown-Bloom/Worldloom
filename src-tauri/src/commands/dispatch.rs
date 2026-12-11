@@ -37,6 +37,44 @@ pub struct DispatchOutcome {
     pub navigate: String,
 }
 
+fn kind_label(kind: &str) -> &'static str {
+    match kind {
+        "generate" => "写作组",
+        "expand" => "设定组",
+        "rewrite" => "重写任务",
+        "audit" => "稽核任务",
+        _ => "团队任务",
+    }
+}
+
+/// 同一座世界里正在改写状态的任务。
+///
+/// 写作、扩充设定、整章重写都会读改写同一份 `WorldState`；并发跑会让
+/// 「上一章 + 1」和事实写入互相打架。稽核是只读的，不在此列。
+pub fn busy_jobs(jobs: &JobManager, world_id: &str) -> Vec<(String, String)> {
+    jobs.list()
+        .into_iter()
+        .filter(|job| {
+            job.world_id == world_id
+                && job.running
+                && matches!(job.kind.as_str(), "generate" | "expand" | "rewrite")
+        })
+        .map(|job| (kind_label(&job.kind).to_string(), job.id))
+        .collect()
+}
+
+/// 派新任务前确认团队没在跑另一条会改状态的链路。
+pub fn ensure_team_idle(jobs: &JobManager, world_id: &str) -> Result<(), AppError> {
+    if let Some((label, id)) = busy_jobs(jobs, world_id).first() {
+        return Err(
+            AppError::new("team_busy", "团队正在忙").with_detail(format!(
+                "{label} 还在跑（{id}）。等它结束再派新任务，避免同一章被两条链路同时改写。"
+            )),
+        );
+    }
+    Ok(())
+}
+
 /// 派发一张任务单。`message` 是用户原话，用于修正缺失的 instruction。
 pub fn dispatch(
     app: &AppHandle,
@@ -140,6 +178,7 @@ pub fn spawn_generation(
     autonomy_mode: Option<String>,
     guidance: String,
 ) -> Result<String, AppError> {
+    ensure_team_idle(&jobs, &world_id)?;
     let world = db
         .get_world(&world_id)?
         .ok_or_else(|| AppError::not_found("世界"))?;
@@ -221,6 +260,7 @@ pub fn spawn_expansion(
     if instruction.trim().is_empty() {
         return Err(AppError::bad_request("告诉我要往哪个方向扩充"));
     }
+    ensure_team_idle(&jobs, &world_id)?;
     db.get_world(&world_id)?
         .ok_or_else(|| AppError::not_found("世界"))?;
     let settings = Settings::load(&db)?;

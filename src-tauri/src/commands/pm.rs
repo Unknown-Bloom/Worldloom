@@ -67,6 +67,11 @@ pub async fn pm_chat(
     let settings = Settings::load(&state.db)?;
     let provider = crate::providers::build(&settings).map_err(AppError::bad_request)?;
     let model = settings.provider.model.clone();
+    let busy = dispatch::busy_jobs(&state.jobs, &world_id);
+    let active_tasks: Vec<String> = busy
+        .iter()
+        .map(|(label, id)| format!("{label}（任务 {id}）"))
+        .collect();
     let pm_sink: Arc<dyn EventSink> = Arc::new(TauriSink {
         app: app.clone(),
         job_id: "pm".into(),
@@ -81,9 +86,17 @@ pub async fn pm_chat(
     ctx.temperature = 0.6;
     ctx.max_tokens = 2048;
 
-    let mut out = wl_agents::producer(&ctx, &world, &state_data, &open_issues, &pairs, &message)
-        .await
-        .map_err(|e| AppError::new("producer", "产品经理没有接上话").with_detail(e.to_string()))?;
+    let mut out = wl_agents::producer(
+        &ctx,
+        &world,
+        &state_data,
+        &open_issues,
+        &pairs,
+        &active_tasks,
+        &message,
+    )
+    .await
+    .map_err(|e| AppError::new("producer", "产品经理没有接上话").with_detail(e.to_string()))?;
     relay.flush_all();
 
     // 先把类型与接单人归一化：模型写错 kind 也不会让任务掉在地上。
@@ -91,7 +104,17 @@ pub async fn pm_chat(
 
     // 用户把决定权交出来，或直接下了命令：产品经理自己派活。
     let mut dispatch_note = String::new();
-    if settings.generation.producer_auto {
+    if !busy.is_empty() {
+        for suggestion in &mut out.suggestions {
+            suggestion.auto = false;
+        }
+        let waiting = busy
+            .iter()
+            .map(|(label, _)| label.as_str())
+            .collect::<Vec<_>>()
+            .join("、");
+        dispatch_note = format!("\n\n{waiting} 还在跑，这一轮我先不重复派任务；等它结束再动手。");
+    } else if settings.generation.producer_auto {
         if let Some(index) = delegate::pick_auto(&message, &out.suggestions) {
             let suggestion = out.suggestions[index].clone();
             match dispatch::dispatch(
