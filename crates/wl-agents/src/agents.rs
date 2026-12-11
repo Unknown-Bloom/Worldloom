@@ -154,8 +154,17 @@ pub async fn producer(
     message: &str,
 ) -> Result<ProducerOutput, AgentError> {
     let mut brief = String::new();
+    let tags = if world.tags.is_empty() {
+        "未标".to_string()
+    } else {
+        world.tags.join(" + ")
+    };
+    let entry = match world.entry_mode {
+        wl_core::EntryMode::Scratch => "从零孵化",
+        wl_core::EntryMode::Import => "接管续写",
+    };
     brief.push_str(&format!(
-        "【作品】《{}》\n一句话设定：{}\n类型：{}｜基调：{}\n已写：{} 章｜实体：{} 个｜未收伏笔：{} 条\n",
+        "【作品】《{}》\n一句话设定：{}\n类型：{}｜标签：{}｜基调：{}\n入口：{}｜已写：{} 章｜实体：{} 个｜未收伏笔：{} 条\n",
         world.title,
         if world.premise.trim().is_empty() {
             "（尚未填写）"
@@ -167,11 +176,13 @@ pub async fn producer(
         } else {
             world.genre.trim()
         },
+        tags,
         if world.tone.trim().is_empty() {
             "未定"
         } else {
             world.tone.trim()
         },
+        entry,
         state.last_applied_chapter,
         state.entities.len(),
         state
@@ -309,13 +320,29 @@ pub async fn producer_review(
     guidance: &str,
 ) -> Result<ProducerReview, AgentError> {
     let mut brief = String::new();
+    let tags = if world.tags.is_empty() {
+        "未标".to_string()
+    } else {
+        world.tags.join(" + ")
+    };
     brief.push_str(&format!(
-        "【作品】《{}》\n一句话设定：{}\n",
+        "【作品】《{}》\n一句话设定：{}\n类型：{}｜标签：{}｜基调：{}\n",
         world.title,
         if world.premise.trim().is_empty() {
             "（尚未填写）"
         } else {
             world.premise.trim()
+        },
+        if world.genre.trim().is_empty() {
+            "未定"
+        } else {
+            world.genre.trim()
+        },
+        tags,
+        if world.tone.trim().is_empty() {
+            "未定"
+        } else {
+            world.tone.trim()
         }
     ));
     brief.push_str(&format!(

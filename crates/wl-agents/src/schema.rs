@@ -26,6 +26,7 @@ fn evidence_ref() -> Value {
 pub fn for_task(task: &str) -> Value {
     match task {
         "producer" => producer(),
+        "producer_review" => producer_review(),
         "architect" => architect(),
         "worldsmith" => worldsmith(),
         "casting" => casting(),

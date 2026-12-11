@@ -73,6 +73,24 @@ pub fn build(req: &ContextRequest<'_>) -> ContextBundle {
 
     // ---------- 2. 设定包 ----------
     let mut items: Vec<PackItem> = Vec::new();
+    let mut meta: Vec<String> = Vec::new();
+    if !req.world.genre.trim().is_empty() {
+        meta.push(format!("类型：{}", req.world.genre.trim()));
+    }
+    if !req.world.tags.is_empty() {
+        meta.push(format!("标签：{}", req.world.tags.join(" + ")));
+    }
+    if !req.world.tone.trim().is_empty() {
+        meta.push(format!("基调：{}", req.world.tone.trim()));
+    }
+    if !meta.is_empty() {
+        items.push(PackItem {
+            id: "world_meta".into(),
+            title: "作品定位".into(),
+            text: meta.join("\n"),
+            kind: "设定".into(),
+        });
+    }
     if !req.world.canon_rules.is_empty() {
         items.push(PackItem {
             id: "canon".into(),
