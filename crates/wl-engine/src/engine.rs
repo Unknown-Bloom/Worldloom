@@ -51,6 +51,8 @@ pub struct RunOptions {
     /// <= 0 表示不限。
     pub budget_cny: f64,
     pub guidance: String,
+    /// 协作完成后是否让产品经理做最后一道产品终审。
+    pub producer_review: bool,
 }
 
 #[derive(Debug)]
@@ -467,6 +469,7 @@ pub async fn run(deps: EngineDeps<'_>, opts: RunOptions) -> Result<RunReport, En
         ticker.set_chapter(chapter_idx, &chapter_id);
         let mut rewrites = 0u32;
         let mut report;
+        let mut critic_report: wl_agents::CriticOutput;
 
         loop {
             let prior = deps.db.issues_for_chapter(&chapter_id).unwrap_or_default();
@@ -495,7 +498,7 @@ pub async fn run(deps: EngineDeps<'_>, opts: RunOptions) -> Result<RunReport, En
             );
             report = audit_res?;
             namespace_issues(&chapter_id, &mut report.issues);
-            let _critic = critic_res?;
+            critic_report = critic_res?;
             ticker.flush();
 
             let blockers: Vec<&Issue> = report
@@ -528,6 +531,154 @@ pub async fn run(deps: EngineDeps<'_>, opts: RunOptions) -> Result<RunReport, En
             )
             .await?;
             ticker.flush();
+        }
+
+        // 产品经理终审：协作完成后、落库前的最后一道产品防线。
+        // 它不参与前面的讨论，只看成品与证据，避免 Agent 们互相说服后一起跑偏。
+        if opts.producer_review {
+            deps.sink.emit(EngineEvent::Progress {
+                stage: "producer".into(),
+                progress: 0.78,
+                message: "产品经理终审".into(),
+                cost_cny: ticker.cost,
+            });
+            let review = wl_agents::producer_review(
+                &ticker.ctx,
+                &world,
+                &state,
+                &beat,
+                &draft.chapter.body_md,
+                &report.issues,
+                &critic_report,
+                &opts.guidance,
+            )
+            .await?;
+            ticker.flush();
+            let verdict = review.verdict.trim().to_ascii_lowercase();
+            deps.sink.emit(EngineEvent::Log {
+                agent: "producer".into(),
+                action: format!(
+                    "终审{}：{}",
+                    if verdict.is_empty() {
+                        "未表态"
+                    } else {
+                        verdict.as_str()
+                    },
+                    if review.reason.trim().is_empty() {
+                        "（无说明）"
+                    } else {
+                        review.reason.trim()
+                    }
+                ),
+                tokens: 0,
+                ms: 0,
+            });
+
+            match verdict.as_str() {
+                "block" => {
+                    let reason = format!(
+                        "产品经理终审未通过：{}",
+                        if review.reason.trim().is_empty() {
+                            "方向或设定不符合要求"
+                        } else {
+                            review.reason.trim()
+                        }
+                    );
+                    deps.sink.emit(EngineEvent::Paused {
+                        reason: reason.clone(),
+                        chapter: chapter_idx,
+                    });
+                    return Ok(RunReport {
+                        chapters: created,
+                        cost_cny: ticker.cost,
+                        issues: issue_total,
+                        paused: Some(reason),
+                    });
+                }
+                "revise" => {
+                    let mut constraints: Vec<String> = review
+                        .constraints
+                        .iter()
+                        .map(|item| item.trim().to_string())
+                        .filter(|item| !item.is_empty())
+                        .take(3)
+                        .collect();
+                    if constraints.is_empty() {
+                        constraints.push(format!("产品终审要求修改：{}", review.reason.trim()));
+                    }
+                    constraints.push(
+                        "只修产品终审指出的问题，不要新增未经裁定的剧情或改动世界铁律。".into(),
+                    );
+                    deps.sink.emit(EngineEvent::Progress {
+                        stage: "rewrite".into(),
+                        progress: 0.79,
+                        message: "终审退回，按产品约束重写".into(),
+                        cost_cny: ticker.cost,
+                    });
+                    let revised = wl_agents::writer(
+                        &ticker.ctx,
+                        &beat,
+                        &arbiter.outcome,
+                        &format!("{}\n\n{}", ctx_bundle.settings_text, ctx_bundle.memory_text),
+                        &style_sample,
+                        opts.target_words,
+                        &constraints,
+                    )
+                    .await?;
+                    ticker.flush();
+
+                    let prior = deps.db.issues_for_chapter(&chapter_id).unwrap_or_default();
+                    let lint = wl_text::LintConfig {
+                        target_words: opts.target_words as usize,
+                        ..Default::default()
+                    };
+                    let mut revised_report = wl_agents::audit(
+                        &ticker.ctx,
+                        AuditRequest {
+                            world_id: opts.world_id.clone(),
+                            chapter_id: chapter_id.clone(),
+                            chapter_idx,
+                            text: &revised.chapter.body_md,
+                            state: &state,
+                            prior_issues: &prior,
+                            lint: &lint,
+                        },
+                    )
+                    .await?;
+                    namespace_issues(&chapter_id, &mut revised_report.issues);
+                    ticker.flush();
+
+                    let blockers = revised_report
+                        .issues
+                        .iter()
+                        .filter(|issue| issue.severity == Severity::Blocker)
+                        .count();
+                    if blockers > 0 {
+                        let reason = format!(
+                            "产品经理终审退回后重写仍有 {blockers} 条阻断项，未落库"
+                        );
+                        deps.sink.emit(EngineEvent::Paused {
+                            reason: reason.clone(),
+                            chapter: chapter_idx,
+                        });
+                        return Ok(RunReport {
+                            chapters: created,
+                            cost_cny: ticker.cost,
+                            issues: issue_total,
+                            paused: Some(reason),
+                        });
+                    }
+                    draft = revised;
+                    report = revised_report;
+                    deps.sink.emit(EngineEvent::Log {
+                        agent: "producer".into(),
+                        action: "终审退回后重写通过".into(),
+                        tokens: 0,
+                        ms: 0,
+                    });
+                }
+                _ => {}
+            }
         }
 
         deps.sink.emit(EngineEvent::Progress {

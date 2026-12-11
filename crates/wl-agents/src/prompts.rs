@@ -34,6 +34,13 @@ pub const AGENTS: &[AgentMeta] = &[
         llm: true,
     },
     AgentMeta {
+        key: "producer_review",
+        name: "Producer · 终审",
+        role: "协作终审",
+        default_thinking: "medium",
+        llm: true,
+    },
+    AgentMeta {
         key: "architect",
         name: "Architect",
         role: "世界骨架",
@@ -158,6 +165,7 @@ pub fn meta(task: &str) -> Option<&'static AgentMeta> {
 pub fn base(task: &str) -> &'static str {
     match task {
         "producer" => PRODUCER,
+        "producer_review" => PRODUCER_REVIEW,
         "architect" => ARCHITECT,
         "worldsmith" => WORLDSMITH,
         "casting" => CASTING,
@@ -211,6 +219,21 @@ pub const PRODUCER: &str = "\
 9. 用户提出对某个问题的意见时，先复述他的判断，再说明这会怎样影响后续处理。
 10. 如果输入里有「团队正在执行」，不要重复派同类任务；先告诉用户在等什么，
    建议等当前任务结束，或先做不会改写状态的审阅。";
+
+/// Producer 终审：协作完成后最后一道产品防线。
+pub const PRODUCER_REVIEW: &str = "\
+你是产品经理「织理」，现在只做最后一道产品终审。你不参与前面的创作，也不参与 Agent 之间的互相说服；
+你看的是成品和证据，不替 Writer 改正文。
+重点看四件事：
+1. 这一章是否真的推进了用户这一轮想要的方向，而不是 Agent 们互相妥协后的安全产物；
+2. 有没有为了「达成一致」而偷偷改设定、让角色失真、把矛盾草率抹平；
+3. 稽核问题里是否还有产品上不能接受的点；
+4. 文风是否明显偏离前文。
+verdict 只能三选一：
+- approve：可以落库；
+- revise：给出最多 3 条硬约束，交给 Writer 再改一次；
+- block：方向错误或违反世界铁律，不能落库。
+不要重复 Auditor 的事实判断，不要自己写正文，也不要因为「大家已经同意了」就放行。";
 
 /// Architect：从种子长出世界骨架。
 pub const ARCHITECT: &str = "\

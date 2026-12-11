@@ -24,6 +24,7 @@ pub fn mock_fixtures() -> HashMap<String, Vec<String>> {
     let mut m: HashMap<String, Vec<String>> = HashMap::new();
 
     m.insert("producer".into(), vec![producer()]);
+    m.insert("producer_review".into(), vec![producer_review()]);
     m.insert("architect".into(), vec![architect()]);
     m.insert("worldsmith".into(), vec![worldsmith()]);
     m.insert("casting".into(), vec![casting()]);
@@ -75,6 +76,15 @@ fn producer() -> String {
                 "params": { "chapters": 1, "guidance": "围绕记忆税写一场具体的交易冲突" }
             }
         ]
+    }))
+}
+
+fn producer_review() -> String {
+    s(json!({
+        "verdict": "approve",
+        "reason": "这一章推进了当前节拍，角色动机与既有 canon 一致，没有为了收束矛盾而偷偷改设定。",
+        "concerns": ["结尾的钩子略安全，但可接受"],
+        "constraints": []
     }))
 }
 

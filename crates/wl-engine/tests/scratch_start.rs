@@ -65,6 +65,7 @@ async fn run_once(
             rewrite_limit: 2,
             budget_cny: 0.0,
             guidance: String::new(),
+            producer_review: false,
         },
     )
     .await
@@ -88,6 +89,60 @@ async fn scratch_world_grows_its_own_first_chapter() {
     assert!(!state.entities.is_empty(), "Architect 应该造出实体");
     assert_eq!(state.last_applied_chapter, 1);
     assert_eq!(db.list_chapter_metas(&world.id).unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn producer_review_block_prevents_saving() {
+    let db = Db::open_memory().unwrap();
+    db.migrate().unwrap();
+    let world = scratch_world();
+    db.create_world(&world).unwrap();
+
+    let mut fixtures = wl_agents::mock_fixtures();
+    fixtures.insert(
+        "producer_review".into(),
+        vec![
+            r#"{"verdict":"block","reason":"这一章为了收束冲突，让主角放弃了自己的核心目标。"}"#
+                .into(),
+        ],
+    );
+    let provider = MockProvider::new(MockConfig {
+        seed: 7,
+        latency_ms: 0,
+        fixtures,
+    });
+    let report = wl_engine::run(
+        EngineDeps {
+            db: &db,
+            provider: &provider,
+            model: "mock-writer",
+            temperature: 0.3,
+            agents: Default::default(),
+            observer: None,
+            sink: Arc::new(Quiet),
+            cancel: Arc::new(AtomicBool::new(false)),
+        },
+        RunOptions {
+            world_id: world.id.clone(),
+            chapters: 1,
+            autonomy: Autonomy::Auto,
+            seed: 42,
+            target_words: 800,
+            rewrite_limit: 2,
+            budget_cny: 0.0,
+            guidance: String::new(),
+            producer_review: true,
+        },
+    )
+    .await
+    .expect("终审 block 应正常返回暂停报告");
+
+    assert!(report.paused.is_some(), "终审 block 必须暂停");
+    assert!(report.chapters.is_empty(), "终审 block 不应落章节");
+    assert!(
+        db.list_chapter_metas(&world.id).unwrap().is_empty(),
+        "终审 block 后数据库里不应有章节"
+    );
 }
 
 #[tokio::test]

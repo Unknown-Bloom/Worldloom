@@ -34,6 +34,9 @@ pub struct GenerationConfig {
     /// 产品经理是否可以直接把任务派给团队（无需用户再点一次）。
     #[serde(default = "default_true")]
     pub producer_auto: bool,
+    /// 协作完成后是否让产品经理做最后一道产品终审。
+    #[serde(default = "default_true")]
+    pub producer_review: bool,
 }
 
 fn default_true() -> bool {
@@ -168,6 +171,7 @@ impl Default for Settings {
                 rewrite_limit: 2,
                 show_thinking: true,
                 producer_auto: true,
+                producer_review: true,
             },
             audit: AuditConfig {
                 bias: "fluent".into(),

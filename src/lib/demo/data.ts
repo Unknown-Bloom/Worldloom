@@ -1412,6 +1412,7 @@ export const logScript = memoryLogScript;
 
 const agents: AgentState[] = [
   { key: 'producer', name: 'Producer', role: '产品经理 · 对接口', status: 'done', lastOutput: '把「先补设定还是先写」拆成两个选项，等用户拍板。' },
+  { key: 'producer_review', name: 'Producer · 终审', role: '协作终审', status: 'done', lastOutput: '终审 approve：方向与 canon 一致，没有为收束矛盾偷偷改设定。' },
   { key: 'architect', name: 'Architect', role: '世界骨架', status: 'done', lastOutput: '补齐「缄默会」的三条隐藏规则，新增沉钟相关的 2 处地点约束。' },
   { key: 'worldsmith', name: 'Worldsmith', role: '设定扩充', status: 'idle', lastOutput: '' },
   { key: 'casting', name: 'Casting', role: '角色铸造', status: 'done', lastOutput: '判断本卷无需新增主要角色；阿绫升为常驻配角。' },
@@ -1519,7 +1520,8 @@ export function createDemoState(): DemoState {
         autonomy: 'semi',
         rewriteLimit: 2,
         showThinking: true,
-        producerAuto: true
+        producerAuto: true,
+        producerReview: true
       },
       audit: {
         bias: 'strict',
@@ -1537,6 +1539,7 @@ export function createDemoState(): DemoState {
       },
       agents: {
         producer: { thinking: 'medium', systemPrompt: '' },
+        producer_review: { thinking: 'medium', systemPrompt: '' },
         architect: { thinking: 'medium', systemPrompt: '' },
         worldsmith: { thinking: 'high', systemPrompt: '' },
         casting: { thinking: 'low', systemPrompt: '' },

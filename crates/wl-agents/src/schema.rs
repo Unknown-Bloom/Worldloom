@@ -133,6 +133,23 @@ pub fn producer() -> Value {
     })
 }
 
+/// Producer 终审：只给产品判断，不改正文。
+pub fn producer_review() -> Value {
+    json!({
+        "type": "object",
+        "required": ["verdict", "reason"],
+        "properties": {
+            "verdict": {
+                "type": "string",
+                "enum": ["approve", "revise", "block"]
+            },
+            "reason": {"type": "string"},
+            "concerns": string_array(),
+            "constraints": string_array()
+        }
+    })
+}
+
 /// Worldsmith：按用户方向扩充设定。
 pub fn worldsmith() -> Value {
     json!({

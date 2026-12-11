@@ -104,6 +104,7 @@ export function clamp(n: number, min: number, max: number): number {
  */
 const AGENT_NAMES: Record<string, string> = {
   producer: 'Producer',
+  producer_review: 'Producer · 终审',
   worldsmith: 'Worldsmith',
   architect: 'Architect',
   casting: 'Casting',

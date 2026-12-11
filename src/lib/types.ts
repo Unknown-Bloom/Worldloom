@@ -219,6 +219,8 @@ export interface GenerationConfig {
   showThinking: boolean;
   /** 产品经理是否可以直接把任务派给团队。 */
   producerAuto: boolean;
+  /** 协作完成后是否让产品经理做最后一道产品终审。 */
+  producerReview: boolean;
 }
 
 export interface AuditConfig {

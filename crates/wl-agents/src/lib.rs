@@ -33,7 +33,7 @@ mod text_util;
 
 pub use agents::{
     actor, advocate, arbiter, architect, archivist, archivist_delta, auditor, casting, critic,
-    producer, resolve_architect_ids, showrunner, worldsmith, writer,
+    producer, producer_review, resolve_architect_ids, showrunner, worldsmith, writer,
 };
 pub use archivist::{
     delta_from_draft, parse_entity_kind, parse_fact_type, parse_origin, parse_status,

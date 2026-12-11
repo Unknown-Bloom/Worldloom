@@ -74,7 +74,7 @@ Svelte 5    移动端界面（纸墨风格）
 [`docs/ENGINE_SPEC.md`](docs/ENGINE_SPEC.md)、[`docs/OWNERSHIP.md`](docs/OWNERSHIP.md)。
 实现阶段对计划的偏离（为什么这么做）记在 [`docs/DECISIONS.md`](docs/DECISIONS.md)。
 
-## 十三个 Agent
+## 十四个 Agent
 
 控制台不是参数面板，而是一个**产品经理 Agent**：你告诉它「想先补设定」或「续写两章」，
 它把选择拆成可点的下一步，标好接手 Agent；点某条建议会先回到它手里，由它确认类型、
@@ -83,6 +83,7 @@ Svelte 5    移动端界面（纸墨风格）
 | Agent | 职责 |
 |---|---|
 | Producer | 产品经理：在控制台与你对话，安排下一步 |
+| Producer · 终审 | 协作与稽核完成后、落库前的最后一道产品审查 |
 | Architect | 从设定种子生成世界骨架 |
 | Worldsmith | 按你指定的方向扩充世界观（不推进正文） |
 | Casting | 铸造角色：欲望、恐惧、说话方式 |

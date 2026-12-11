@@ -136,6 +136,25 @@ pub struct ProducerOutput {
     pub suggestions: Vec<ProducerSuggestion>,
 }
 
+/// 产品经理的终审结论。
+///
+/// 它不参与前面的协作与互相说服，只对最终成品做产品级判断：
+/// 方向是否对、有没有为了达成一致而偷偷改设定、是否还有不能接受的问题。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ProducerReview {
+    /// `approve` / `revise` / `block`。
+    #[serde(default)]
+    pub verdict: String,
+    #[serde(default)]
+    pub reason: String,
+    /// 让人看见终审在担心什么。
+    #[serde(default)]
+    pub concerns: Vec<String>,
+    /// `revise` 时交给 Writer 的硬约束（最多 3 条）。
+    #[serde(default)]
+    pub constraints: Vec<String>,
+}
+
 /// Worldsmith 的扩写结果：只含新增部分。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WorldExtendOutput {

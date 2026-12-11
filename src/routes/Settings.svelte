@@ -464,6 +464,13 @@
             <em>你把决定权交给它、或直接下命令时，它会把任务交给对应 Agent，不必再点一次建议。</em>
           </span>
         </label>
+        <label class="check-row">
+          <input type="checkbox" bind:checked={settings.generation.producerReview} />
+          <span>
+            产品经理终审
+            <em>协作完成后、章节落库前，由产品经理独立审查方向与 canon；退回时 Writer 最多再改一次，仍不合格就不落库。</em>
+          </span>
+        </label>
       </div>
     </section>
 

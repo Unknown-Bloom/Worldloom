@@ -18,6 +18,7 @@
 10 Advocate 针对每条 Issue                          LLM
 11 Judge：四道确定性门                              Rust，无 LLM，唯一有权定案
 12 blocker → 带约束重写（≤2 次）→ 回到 7
+12.5 Producer 终审 → approve / revise / block（LLM，不参与前面的协作）
 13 Archivist(Draft, Context) → Delta                LLM
 14 apply_delta → 校验 → 落库章节 + 快照             Rust
 15 事件：log / progress / chapter_created
@@ -65,6 +66,24 @@ Producer 给出任务单，宿主用 `wl_agents::delegate` 做确定性归一化
   `decision=ask/decline` 时只给回复，不启动任务。
 
 设定任务永远走 `expand_world` / Worldsmith，Producer 不得自己改 canon，也不得声称已完成。
+
+### Producer 终审（协作完成后）
+```json
+{
+  "verdict": "revise",
+  "reason": "结尾为了收束冲突，让角色放弃了自己一直坚持的目标。",
+  "concerns": ["角色动机突然软化", "伏笔被草率回收"],
+  "constraints": ["恢复角色对铜钱的执念，只解决眼前冲突", "不要提前回收名字线"]
+}
+```
+`verdict ∈ {approve, revise, block}`。终审由 `producer_review` 独立调用，
+不复用 PM 的对话上下文，也不参与前面 Agent 的互相说服；它只看成品、稽核问题与 Critic 意见。
+
+- `approve`：继续归档；
+- `revise`：最多 3 条硬约束，Writer 再写一次；重写后仍出现 blocker → 不落库，任务暂停；
+- `block`：方向或 canon 不合格，不落库，任务暂停。
+
+终审是产品级防线，不替代 Auditor 的事实判断与 Judge 的确定性四道门。
 
 ### Worldsmith（设定扩充）
 ```json

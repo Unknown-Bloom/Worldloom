@@ -296,6 +296,7 @@ async fn demo(out: PathBuf, chapters: u32) -> Result<()> {
             rewrite_limit: 2,
             budget_cny: 0.0,
             guidance: "继续写林昭在第七层发现名字之后的处境".into(),
+            producer_review: true,
         },
     )
     .await
@@ -440,6 +441,7 @@ async fn generate(db_path: &Path, world_id: &str, chapters: u32) -> Result<()> {
             rewrite_limit: 2,
             budget_cny: 0.0,
             guidance: String::new(),
+            producer_review: true,
         },
     )
     .await?;

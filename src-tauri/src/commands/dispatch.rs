@@ -236,6 +236,7 @@ pub fn spawn_generation(
             } else {
                 guidance
             },
+            producer_review: settings.generation.producer_review,
         };
         if let Err(err) = wl_engine::run(deps, opts).await {
             let _ = app.emit(

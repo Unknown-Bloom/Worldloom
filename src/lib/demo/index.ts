@@ -270,6 +270,26 @@ function startGenerate(worldId: string): Job {
       }
 
       if (i === script.length - 1) {
+        // 演示最后一道产品终审：真实链路里它发生在落库之前。
+        emit('job://thought', {
+          jobId: job.id,
+          ts: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
+          scope: 'generate',
+          agent: 'Producer · 终审',
+          stage: 'producer_review',
+          kind: 'thought',
+          title: '终审通过',
+          detail: '方向与 canon 一致，没有为了收束矛盾而偷偷改设定；可以落库。'
+        });
+        const reviewLine: LogLine = {
+          ts: new Date().toISOString(),
+          agent: 'producer_review',
+          action: '终审 approve：方向与 canon 一致',
+          tokens: 260,
+          ms: 640
+        };
+        s.logs[worldId] = [...(s.logs[worldId] ?? []), reviewLine].slice(-160);
+        emit('log://line', reviewLine);
         job.status = 'succeeded';
         job.stage = 'done';
         job.progress = 100;
@@ -403,6 +423,7 @@ function materializeImport(worldId: string): void {
 
 const AGENT_CATALOG: AgentMeta[] = [
   ['producer', 'Producer', '产品经理 · 对接口', 'medium', '你是这部小说的产品经理……'],
+  ['producer_review', 'Producer · 终审', '协作终审', 'medium', '你是产品经理「织理」，现在只做最后一道产品终审……'],
   ['architect', 'Architect', '世界骨架', 'medium', '你是世界架构师……'],
   ['worldsmith', 'Worldsmith', '设定扩充', 'high', '你是世界设定师……'],
   ['casting', 'Casting', '角色铸造', 'low', '你是选角导演……'],

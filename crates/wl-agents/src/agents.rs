@@ -293,6 +293,98 @@ pub async fn producer(
     .await
 }
 
+/// Producer 终审：在协作结果落库前做最后一道产品审查。
+///
+/// 这个调用刻意不复用 PM 的对话上下文：它只看本轮成品与证据，
+/// 避免被前面 Agent 的互相说服带偏。
+#[allow(clippy::too_many_arguments)]
+pub async fn producer_review(
+    ctx: &AgentCtx<'_>,
+    world: &World,
+    state: &WorldState,
+    beat: &Beat,
+    body_md: &str,
+    issues: &[Issue],
+    critic: &CriticOutput,
+    guidance: &str,
+) -> Result<ProducerReview, AgentError> {
+    let mut brief = String::new();
+    brief.push_str(&format!(
+        "【作品】《{}》\n一句话设定：{}\n",
+        world.title,
+        if world.premise.trim().is_empty() {
+            "（尚未填写）"
+        } else {
+            world.premise.trim()
+        }
+    ));
+    brief.push_str(&format!(
+        "【用户这一轮想要】{}\n",
+        if guidance.trim().is_empty() {
+            "顺着现有节拍继续写"
+        } else {
+            guidance.trim()
+        }
+    ));
+    brief.push_str(&format!(
+        "【本章节拍】第 {} 章\n目标：{}\n冲突：{}\n转折：{}\n",
+        state.last_applied_chapter + 1,
+        beat.chapter_goal,
+        beat.conflict,
+        beat.turn
+    ));
+    if !world.canon_rules.is_empty() {
+        brief.push_str("【世界铁律】\n- ");
+        brief.push_str(&world.canon_rules.join("\n- "));
+        brief.push('\n');
+    }
+
+    brief.push_str("\n【正文】\n");
+    brief.push_str(body_md.trim());
+    brief.push('\n');
+
+    let open: Vec<&Issue> = issues
+        .iter()
+        .filter(|i| {
+            matches!(
+                i.severity,
+                wl_core::Severity::Blocker | wl_core::Severity::Major | wl_core::Severity::Pending
+            )
+        })
+        .take(12)
+        .collect();
+    if open.is_empty() {
+        brief.push_str("\n【稽核问题】\n无阻断项。\n");
+    } else {
+        brief.push_str("\n【稽核问题】\n");
+        for issue in open {
+            brief.push_str(&format!(
+                "- [{:?}] {}｜建议：{}\n",
+                issue.severity, issue.explanation, issue.suggested_fix
+            ));
+        }
+    }
+
+    brief.push_str(&format!(
+        "\n【Critic】verdict={}｜AI 味={}｜评分={:?}\n",
+        critic.verdict, critic.ai_flavor, critic.scores
+    ));
+    for note in critic.notes.iter().take(8) {
+        brief.push_str(&format!("- {note}\n"));
+    }
+
+    let user = format!(
+        "{brief}\n请只做产品终审：判断这一章能不能落库，或给出最多 3 条硬约束让 Writer 再改一次。"
+    );
+    ctx.json(
+        "producer_review",
+        &prompts::system("producer_review"),
+        &user,
+        schema::producer_review(),
+    )
+    .await
+}
+
 /// Worldsmith：按用户指定的方向扩充世界观，只返回新增内容。
 pub async fn worldsmith(
     ctx: &AgentCtx<'_>,
