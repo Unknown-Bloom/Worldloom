@@ -157,6 +157,7 @@ pub async fn issue_rewrite(
         sink,
         cancel,
     };
+    let _guard = crate::jobs::JobGuard::new(&jobs, &job);
     let result = wl_engine::rewrite_chapter(
         deps,
         wl_engine::RewriteOptions {
@@ -168,10 +169,13 @@ pub async fn issue_rewrite(
         },
     )
     .await;
-    jobs.finish(&job);
     match result {
-        Ok(report) => Ok(report),
+        Ok(report) => {
+            jobs.finish(&job);
+            Ok(report)
+        }
         Err(err) => {
+            jobs.fail(&job);
             let _ = app.emit(
                 "job://error",
                 json!({ "jobId": job, "message": err.to_string() }),

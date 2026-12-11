@@ -1963,6 +1963,7 @@ fn spawn_import_job(
     let resumable = checkpoint_path.is_some();
 
     tauri::async_runtime::spawn(async move {
+        let _guard = crate::jobs::JobGuard::new(&jobs, &job);
         let before = entity_counts(&db, &world_id);
         let sink = Arc::new(TauriSink {
             app: app.clone(),
@@ -2001,7 +2002,7 @@ fn spawn_import_job(
                 tracing::info!("import done: {:?}", report);
             }
             Err(err) => {
-                jobs.finish(&job);
+                jobs.fail(&job);
                 tracing::error!("import failed: {err}");
                 // 必须让前端知道失败了，否则进度条永远停在原地。
                 let _ = app.emit(

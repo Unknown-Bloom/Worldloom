@@ -522,13 +522,34 @@ pub async fn complete_json_streaming(
             Err(errors) => {
                 if attempt + 1 < attempts {
                     repairs += 1;
-                    let correction = build_correction(&errors);
-                    completion
-                        .messages
-                        .push(Message::new(Role::Assistant, response.text));
-                    completion
-                        .messages
-                        .push(Message::new(Role::User, correction));
+                    let truncated = matches!(
+                        response.finish_reason.as_deref(),
+                        Some("length") | Some("max_tokens")
+                    );
+                    if truncated {
+                        // 截断时继续把半截 JSON 放回上下文只会让它更容易再截断。
+                        // 压缩上一条输出、抬高预算，并要求减少条目先保证完整。
+                        completion.max_tokens = completion
+                            .max_tokens
+                            .saturating_mul(2)
+                            .min(16_384);
+                        completion.messages.push(Message::new(
+                            Role::Assistant,
+                            truncate_chars(&response.text, 1_200),
+                        ));
+                        completion.messages.push(Message::new(
+                            Role::User,
+                            "上次输出因长度被截断。请减少条目与字段，先输出一个完整的 JSON；\
+                             不要输出解释，也不要重复已给出的内容。",
+                        ));
+                    } else {
+                        completion
+                            .messages
+                            .push(Message::new(Role::Assistant, response.text));
+                        completion
+                            .messages
+                            .push(Message::new(Role::User, build_correction(&errors)));
+                    }
                 }
             }
         }
@@ -845,6 +866,70 @@ mod tests {
             LlmError::RepairExhausted { last } => assert!(last.contains("still nope")),
             other => panic!("expected RepairExhausted, got {other:?}"),
         }
+    }
+
+    struct TruncatingProvider {
+        calls: Mutex<usize>,
+        budgets: Mutex<Vec<u32>>,
+    }
+
+    #[async_trait]
+    impl LlmProvider for TruncatingProvider {
+        fn name(&self) -> &str {
+            "truncating"
+        }
+
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                json_schema: true,
+                streaming: false,
+                max_context: 8192,
+            }
+        }
+
+        async fn complete(&self, req: CompletionRequest) -> Result<CompletionResponse, LlmError> {
+            self.budgets.lock().unwrap().push(req.max_tokens);
+            let mut calls = self.calls.lock().unwrap();
+            *calls += 1;
+            let (text, finish_reason) = if *calls == 1 {
+                ("{\"facts\":[".to_string(), "length".to_string())
+            } else {
+                ("{\"facts\":[]}".to_string(), "stop".to_string())
+            };
+            Ok(CompletionResponse {
+                text,
+                model: "truncating".into(),
+                usage: Usage {
+                    prompt_tokens: 1,
+                    completion_tokens: 1,
+                },
+                finish_reason: Some(finish_reason),
+                reasoning: None,
+                cache_hit_tokens: 0,
+                cache_miss_tokens: 0,
+                latency_ms: 0,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn truncation_raises_budget_and_retries() {
+        let provider = TruncatingProvider {
+            calls: Mutex::new(0),
+            budgets: Mutex::new(Vec::new()),
+        };
+        let mut req = json_request(facts_schema());
+        req.completion.max_tokens = 128;
+        req.max_repairs = 1;
+        let result = complete_json(&provider, req).await.unwrap();
+        assert_eq!(result.repairs, 1);
+        let budgets = provider.budgets.lock().unwrap();
+        assert_eq!(budgets.len(), 2);
+        assert!(
+            budgets[1] >= 256,
+            "截断后应抬高输出预算，实际：{:?}",
+            *budgets
+        );
     }
 
     #[tokio::test]

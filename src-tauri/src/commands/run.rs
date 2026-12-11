@@ -81,6 +81,7 @@ pub async fn audit_run(
     let show_thinking = settings.generation.show_thinking;
 
     tauri::async_runtime::spawn(async move {
+        let _guard = crate::jobs::JobGuard::new(&jobs, &job);
         use wl_engine::EventSink;
         let sink: Arc<dyn EventSink> = Arc::new(TauriSink {
             app: app.clone(),
@@ -125,7 +126,7 @@ pub async fn audit_run(
                         "job://error",
                         json!({ "jobId": job, "message": err.to_string() }),
                     );
-                    jobs.finish(&job);
+                    jobs.fail(&job);
                     return;
                 }
             };
@@ -212,6 +213,7 @@ pub async fn world_expand(
         sink,
         cancel,
     };
+    let _guard = crate::jobs::JobGuard::new(&jobs, &job);
     let result = wl_engine::expand_world(
         deps,
         wl_engine::ExpandOptions {
@@ -220,12 +222,17 @@ pub async fn world_expand(
         },
     )
     .await;
-    jobs.finish(&job);
     match result {
-        Ok(report) => Ok(report),
+        Ok(report) => {
+            jobs.finish(&job);
+            Ok(report)
+        }
         // 扩充是同步命令：错误直接返回给调用方，不要再发 job://error，
         // 否则控制台会收到两条一样的失败提示。
-        Err(err) => Err(AppError::new("expand", "扩充失败").with_detail(err.to_string())),
+        Err(err) => {
+            jobs.fail(&job);
+            Err(AppError::new("expand", "扩充失败").with_detail(err.to_string()))
+        }
     }
 }
 

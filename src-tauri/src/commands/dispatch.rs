@@ -204,6 +204,7 @@ pub fn spawn_generation(
     let premise = world.premise.clone();
 
     tauri::async_runtime::spawn(async move {
+        let _guard = crate::jobs::JobGuard::new(&jobs, &job);
         let sink: Arc<dyn EventSink> = Arc::new(TauriSink {
             app: app.clone(),
             job_id: job.clone(),
@@ -238,13 +239,16 @@ pub fn spawn_generation(
             },
             producer_review: settings.generation.producer_review,
         };
-        if let Err(err) = wl_engine::run(deps, opts).await {
-            let _ = app.emit(
-                "job://error",
-                serde_json::json!({ "jobId": job, "message": err.to_string() }),
-            );
+        match wl_engine::run(deps, opts).await {
+            Ok(_) => jobs.finish(&job),
+            Err(err) => {
+                let _ = app.emit(
+                    "job://error",
+                    serde_json::json!({ "jobId": job, "message": err.to_string() }),
+                );
+                jobs.fail(&job);
+            }
         }
-        jobs.finish(&job);
     });
 
     Ok(job_id)
@@ -274,6 +278,7 @@ pub fn spawn_expansion(
     let agents = settings.profiles();
 
     tauri::async_runtime::spawn(async move {
+        let _guard = crate::jobs::JobGuard::new(&jobs, &job);
         let sink: Arc<dyn EventSink> = Arc::new(TauriSink {
             app: app.clone(),
             job_id: job.clone(),
@@ -301,13 +306,16 @@ pub fn spawn_expansion(
             },
         )
         .await;
-        if let Err(err) = result {
-            let _ = app.emit(
-                "job://error",
-                serde_json::json!({ "jobId": job, "message": err.to_string() }),
-            );
+        match result {
+            Ok(_) => jobs.finish(&job),
+            Err(err) => {
+                let _ = app.emit(
+                    "job://error",
+                    serde_json::json!({ "jobId": job, "message": err.to_string() }),
+                );
+                jobs.fail(&job);
+            }
         }
-        jobs.finish(&job);
     });
 
     Ok(job_id)

@@ -155,10 +155,10 @@ pub fn producer_review() -> Value {
 pub fn worldsmith() -> Value {
     json!({
         "type": "object",
-        "required": ["summary", "entities", "facts"],
+        "required": ["summary", "entities"],
         "properties": {
             "summary": {"type": "string"},
-            "entities": {"type": "array", "items": entity_seed(), "maxItems": 8},
+            "entities": {"type": "array", "items": entity_seed(), "maxItems": 6},
             "relations": {"type": "array", "items": relation_seed()},
             "facts": {"type": "array", "items": fact_seed()},
             "hooks": {"type": "array", "items": hook_seed()}

@@ -68,6 +68,7 @@
   let running = $state(false);
   let paused = $state(false);
   let jobId = '';
+  let jobPoll: ReturnType<typeof setInterval> | null = null;
   let jobCost = $state(0);
   let progressPct = $state(0);
   let stageText = $state('待命 · 还没开拍');
@@ -103,6 +104,7 @@
 
   onDestroy(() => {
     unlisteners.forEach((off) => off());
+    stopJobPoll();
   });
 
   async function bindEvents(): Promise<void> {
@@ -133,10 +135,12 @@
           running = false;
           expanding = false;
           paused = true;
+          stopJobPoll();
         } else if (payload.progress >= 100) {
           running = false;
           expanding = false;
           paused = false;
+          stopJobPoll();
           agents = agents.map((agent) =>
             agent.status === 'idle' ? { ...agent, status: 'done' as const } : agent
           );
@@ -156,6 +160,7 @@
         running = false;
         expanding = false;
         paused = false;
+        stopJobPoll();
         progressPct = 0;
         stageText = '已中止';
         toast(`生成失败：${payload.message}`, 'error');
@@ -167,6 +172,7 @@
         running = false;
         expanding = false;
         paused = true;
+        stopJobPoll();
         stageText = `第 ${payload.chapter} 章暂停：${payload.reason}`;
       })
     );
@@ -176,6 +182,7 @@
         running = false;
         expanding = false;
         paused = false;
+        stopJobPoll();
         jobCost = payload.costCny;
         progressPct = 100;
         stageText = `本轮完成 ${payload.chapters} 章`;
@@ -292,29 +299,50 @@
   }
 
   /**
-   * 自动派发的任务可能在命令返回前就跑完了（Mock 尤其快）。
-   * 补一次状态核对，避免界面一直停在「运行中」。
+   * 事件通道可能漏掉最后一帧（尤其在 PM 派活、jobId 晚接管时）。
+   * 只要任务还在跑就低频轮询 job_status，保证界面和产品经理都不会永远停在「进行中」。
    */
+  function stopJobPoll(): void {
+    if (jobPoll) {
+      clearInterval(jobPoll);
+      jobPoll = null;
+    }
+  }
+
   function watchJob(id: string): void {
-    setTimeout(() => {
-      void (async () => {
-        try {
-          const job = await invoke<{ running?: boolean; status?: string }>('job_status', {
-            jobId: id
-          });
-          if (!job || jobId !== id) return;
-          const active = job.running ?? job.status === 'running';
-          if (active || (!running && !expanding)) return;
-          running = false;
-          expanding = false;
+    stopJobPoll();
+    const check = async (): Promise<void> => {
+      try {
+        const job = await invoke<{ running?: boolean; status?: string }>('job_status', {
+          jobId: id
+        });
+        if (!job) {
+          stopJobPoll();
+          return;
+        }
+        const active = job.running ?? (job.status === 'running' || job.status === 'queued');
+        if (active) return;
+        stopJobPoll();
+        if (jobId !== id) return;
+        running = false;
+        expanding = false;
+        paused = job.status === 'cancelled';
+        if (job.status === 'failed') {
+          progressPct = 0;
+          stageText = '任务失败 · 看运行日志';
+        } else if (job.status === 'cancelled') {
+          stageText = '已暂停 · 可再次开始';
+        } else {
           progressPct = 100;
           stageText = '任务已完成 · 可以继续下一步';
-          await refreshChapters();
-        } catch {
-          /* 任务可能刚被取消或已清理，下次事件会接管 */
         }
-      })();
-    }, 1200);
+        await refreshChapters();
+      } catch {
+        stopJobPoll();
+      }
+    };
+    void check();
+    jobPoll = setInterval(() => void check(), 1000);
   }
 
   function onComposerKey(event: KeyboardEvent): void {
@@ -355,6 +383,7 @@
       });
       jobId = result.jobId;
       running = true;
+      watchJob(jobId);
       toast(count > 1 ? `已开工：写 ${count} 章` : '已开工：写下一章');
     } catch (error) {
       running = false;
@@ -370,6 +399,7 @@
       running = false;
       expanding = false;
       paused = true;
+      stopJobPoll();
       stageText = '已暂停 · 可再次开始';
     } catch (error) {
       toast(`暂停失败：${errorText(error)}`, 'error');
@@ -386,6 +416,7 @@
     expanding = false;
     paused = false;
     jobId = '';
+    stopJobPoll();
     progressPct = 0;
     stageText = '已停止 · 世界静止';
   }

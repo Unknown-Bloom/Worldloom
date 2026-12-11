@@ -59,8 +59,31 @@ pub async fn expand_world(
         ctx = ctx.with_observer(observer.clone());
     }
     ctx.temperature = 0.55;
+    // Worldsmith 一次要返回实体/关系/事实/伏笔四组 JSON；4096 token 很容易在
+    // 中文长字段上截断，随后自愈也救不回来。给它留足输出预算。
+    ctx.max_tokens = ctx.max_tokens.max(8192);
     let out: WorldExtendOutput =
-        wl_agents::worldsmith(&ctx, &world, &state, &opts.instruction).await?;
+        match wl_agents::worldsmith(&ctx, &world, &state, &opts.instruction).await {
+            Ok(out) => out,
+            // 自愈耗尽多半是一次想写的条目太多、输出被截断。与其让整轮扩充失败，
+            // 不如收缩范围再要一次：只要最关键的两个实体，其余数组允许为空。
+            Err(wl_agents::AgentError::InvalidOutput(_)) => {
+                deps.sink.emit(EngineEvent::Progress {
+                    stage: "worldsmith".into(),
+                    progress: 0.2,
+                    message: "上次输出没能通过校验，正在收缩范围重试".into(),
+                    cost_cny: 0.0,
+                });
+                let compact = format!(
+                    "{}\n\n【系统修正】上一次的结构化输出未通过校验。\
+                     这一次只返回最关键的内容：最多 2 个新实体，relations/facts/hooks \
+                     可以是空数组；先保证 JSON 完整，再谈丰富。",
+                    opts.instruction
+                );
+                wl_agents::worldsmith(&ctx, &world, &state, &compact).await?
+            }
+            Err(err) => return Err(err.into()),
+        };
     if let Some(observer) = &ctx.observer {
         observer.flush();
     }
