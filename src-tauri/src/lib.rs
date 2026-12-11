@@ -67,7 +67,6 @@ pub fn run() {
             commands::issue::issue_rewrite,
             commands::pm::pm_history,
             commands::pm::pm_chat,
-            commands::pm::pm_dispatch,
             commands::pm::pm_clear,
             commands::settings_cmd::agent_catalog,
             commands::settings_cmd::settings_get,

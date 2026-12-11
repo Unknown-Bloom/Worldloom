@@ -751,12 +751,17 @@ export async function demoInvoke(cmd: string, raw: Record<string, unknown>): Pro
       const reply = messages.at(-1);
       // 演示模式也走同一套「产品经理直接派活」的体验：命令句直接开工。
       const text = String(args.message ?? '').trim();
-      const question = /[?？]|怎么|哪些|看看|要不要|能不能/.test(text);
-      const intent = /续写|写一|写两|写三|接着写/.test(text)
-        ? 'write'
-        : /补|设定|世界观|扩充|扩写|改/.test(text)
-          ? 'expand_world'
-          : '';
+      const selected = (args.selected ?? null) as ProducerSuggestion | null;
+      // 用户点选建议时，消息是系统代写的「就按…来」，不能按提问句处理。
+      const question =
+        !selected && /[?？]|怎么|哪些|看看|要不要|能不能/.test(text);
+      const intent =
+        selected?.kind ??
+        (/续写|写一|写两|写三|接着写/.test(text)
+          ? 'write'
+          : /补|设定|世界观|扩充|扩写|改/.test(text)
+            ? 'expand_world'
+            : '');
       if (reply && intent && !question && s.settings.generation.producerAuto) {
         const index = reply.suggestions.findIndex((item) => item.kind === intent);
         if (index >= 0) {

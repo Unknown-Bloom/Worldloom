@@ -8,7 +8,6 @@
     ChapterMeta,
     JobProgressPayload,
     LogLine,
-    PmDispatchResult,
     PmMessage,
     ProducerSuggestion,
     Settings,
@@ -245,7 +244,7 @@
     }
   }
 
-  async function send(text?: string): Promise<void> {
+  async function send(text?: string, selected?: ProducerSuggestion): Promise<void> {
     const content = (text ?? draft).trim();
     if (!content || sending) return;
     draft = '';
@@ -255,6 +254,7 @@
       const added = await invoke<PmMessage[]>('pm_chat', {
         worldId,
         message: content,
+        selected: selected ?? null,
         autonomyMode: autonomy
       });
       messages = [...messages, ...added];
@@ -326,52 +326,17 @@
 
   async function applyAction(action: ProducerSuggestion): Promise<void> {
     if (busy) return;
-    try {
-      const result = await invoke<PmDispatchResult>('pm_dispatch', {
-        worldId,
-        suggestion: action,
-        autonomyMode: autonomy
-      });
-      if (result.navigate) {
-        navigate(result.navigate);
-        return;
-      }
-      if (result.jobId) {
-        jobId = result.jobId;
-        jobCost = 0;
-        progressPct = 0;
-        paused = false;
-        if (result.kind === 'expand_world') {
-          running = false;
-          expanding = true;
-          stageText = result.assignee ? `已交给 ${result.assignee} · 正在补设定` : '正在补设定';
-        } else {
-          expanding = false;
-          running = true;
-          stageText = result.assignee ? `已交给 ${result.assignee} · 正在开写` : '正在开写';
-        }
-        toast(result.message || '任务已交给团队');
-        markDispatched(action, result.jobId);
-        watchJob(result.jobId);
-        return;
-      }
-      draft = action.detail || action.label;
-      toast(result.message || '已把这条建议放进输入框，你可以改完再发给我');
-    } catch (error) {
-      toast(`派发失败：${errorText(error)}`, 'error');
+    // 导航型建议不需要派活，直接带用户去对应页面。
+    if (action.kind === 'review_issues') {
+      navigate(`/issues/${worldId}`);
+      return;
     }
-  }
-
-  /** 用户点选的任务也标成「已派出」，与产品经理自动派活保持同一套反馈。 */
-  function markDispatched(action: ProducerSuggestion, dispatchedJobId: string): void {
-    messages = messages.map((message) => ({
-      ...message,
-      suggestions: message.suggestions.map((item) =>
-        item.label === action.label && item.kind === action.kind
-          ? { ...item, status: 'dispatched', jobId: dispatchedJobId }
-          : item
-      )
-    }));
+    if (action.kind === 'tune_style') {
+      navigate('/settings');
+      return;
+    }
+    // 其余建议都交回产品经理：由它确认类型、决定是否开工、派给谁。
+    await send(`就按「${action.label}」来，你来决定怎么安排。`, action);
   }
 
   async function start(count = 1, guidance = ''): Promise<void> {
@@ -558,7 +523,7 @@
           {sending ? '发送中' : '发送'}
         </button>
       </div>
-      <p class="composer-hint">Enter 发送 · Shift+Enter 换行 · 只有点下选项才会真正开工</p>
+      <p class="composer-hint">Enter 发送 · Shift+Enter 换行 · 点选项 = 交给织理判断，由它决定是否开工</p>
     </section>
 
     <section class="status-card">

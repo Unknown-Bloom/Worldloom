@@ -142,6 +142,7 @@ pub fn resolve_architect_ids(out: &ArchitectOutput) -> Result<ResolvedIds, Agent
 ///
 /// 输入刻意做成「人话简报」而不是完整世界 dump：PM 要的是方向感，
 /// 不是把每个事实都背下来；上下文越干净，回复越像人在说话。
+#[allow(clippy::too_many_arguments)]
 pub async fn producer(
     ctx: &AgentCtx<'_>,
     world: &World,
@@ -149,6 +150,7 @@ pub async fn producer(
     issues: &[Issue],
     history: &[(String, String)],
     active_tasks: &[String],
+    selection: Option<&ProducerSuggestion>,
     message: &str,
 ) -> Result<ProducerOutput, AgentError> {
     let mut brief = String::new();
@@ -256,6 +258,28 @@ pub async fn producer(
             let who = if role == "user" { "用户" } else { "你" };
             brief.push_str(&format!("{who}：{content}\n"));
         }
+    }
+
+    if let Some(selected) = selection {
+        brief.push_str("\n【用户刚点了你上一条建议】\n");
+        brief.push_str(&format!(
+            "- kind={}｜label={}｜detail={}\n",
+            selected.kind.trim(),
+            selected.label.trim(),
+            selected.detail.trim()
+        ));
+        if let Some(params) = selected.params.as_object() {
+            if !params.is_empty() {
+                brief.push_str(&format!(
+                    "- params={}\n",
+                    serde_json::to_string(params).unwrap_or_default()
+                ));
+            }
+        }
+        brief.push_str(
+            "请判断这张单子对不对、现在该不该做：要执行就把修正后的建议 auto 设为 true，\
+             并给出 decision=execute；需要用户再确认就 decision=ask；现在不该做就 decision=decline。\n",
+        );
     }
 
     let user =

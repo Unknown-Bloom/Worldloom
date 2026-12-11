@@ -41,6 +41,7 @@
 ```json
 {
   "reply": "先接住用户的意思，再说清下一步；不夸大、不声称已完成。",
+  "decision": "execute",
   "suggestions": [
     {"kind": "expand_world", "label": "扩充「记忆税」", "detail": "补 3–5 条可查的规则，不改正文。",
      "assignee": "worldsmith", "auto": true,
@@ -52,13 +53,16 @@
 }
 ```
 `kind ∈ {write, expand_world, review_issues, tune_style, freeform}`；
-`assignee ∈ {showrunner, worldsmith, auditor, producer}`。
+`assignee ∈ {showrunner, worldsmith, auditor, producer}`；
+`decision ∈ {execute, ask, decline}`：`execute` 表示产品经理已决定开工，
+`ask` 表示还要问用户，`decline` 表示现在不做。
 Producer 给出任务单，宿主用 `wl_agents::delegate` 做确定性归一化：
 
 - `params.instruction` → `expand_world`（Worldsmith）；`params.chapters/guidance` → `write`（Showrunner）；
 - 模型写错 `kind`（例如把改设定写成 `freeform`）时，按 params / label / detail 反推真实类型；
-- 用户下命令或把决定权交给产品经理（`auto=true`）时，宿主的 `pm_chat` 会直接派发，
-  不再等用户点击；`pm_dispatch` 负责用户点选的任务。
+- 用户点选建议后，前端把该建议回传给 `pm_chat`，由产品经理重新判断；
+  只有它给出 `decision=execute`（或用户直接下命令）时，宿主才派发。
+  `decision=ask/decline` 时只给回复，不启动任务。
 
 设定任务永远走 `expand_world` / Worldsmith，Producer 不得自己改 canon，也不得声称已完成。
 

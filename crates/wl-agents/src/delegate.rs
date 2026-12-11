@@ -448,6 +448,36 @@ pub fn looks_like_command(message: &str) -> bool {
     verbs.iter().any(|verb| head.contains(verb))
 }
 
+/// 产品经理的回复是否在等用户确认，而不是已经决定开工。
+///
+/// 用在「用户点了某条建议、但模型没给 decision」的兜底：如果回复在问问题，
+/// 就不能替它按下去。
+pub fn reply_needs_confirmation(reply: &str) -> bool {
+    let text = reply.trim();
+    if text.is_empty() {
+        return false;
+    }
+    if text.ends_with('?') || text.ends_with('？') {
+        return true;
+    }
+    [
+        "要不要",
+        "是否",
+        "需要你",
+        "等你",
+        "确认一下",
+        "你希望",
+        "你更想",
+        "先不",
+        "先别",
+        "暂时不",
+        "不建议",
+        "等它结束",
+    ]
+    .iter()
+    .any(|word| text.contains(word))
+}
+
 /// 从用户原话里推断最想做的任务类型。
 fn intent_from_message(message: &str) -> Option<TaskKind> {
     let mut best: Option<(TaskKind, i32)> = None;
@@ -582,6 +612,15 @@ mod tests {
         );
         assert_eq!(s.assignee, "worldsmith");
         assert!(s.params.get("instruction").is_some());
+    }
+
+    #[test]
+    fn question_reply_blocks_selected_fallback() {
+        assert!(reply_needs_confirmation("要不要我先按这个方向扩充两条设定？"));
+        assert!(reply_needs_confirmation("先别急着写，等你确认一下。"));
+        assert!(!reply_needs_confirmation(
+            "好，就按这条来。已经交给 Worldsmith。"
+        ));
     }
 
     #[test]

@@ -53,6 +53,7 @@ pub fn mock_fixtures() -> HashMap<String, Vec<String>> {
 fn producer() -> String {
     s(json!({
         "reply": "明白，你想先把世界本身养厚一点，而不是急着往下写。这样最稳：先把「记忆税」和「缄默会」的规矩补成能查的条文，再决定下一章让谁撞上它。要不要我先按这个方向扩充两条设定？",
+        "decision": "ask",
         "suggestions": [
             {
                 "kind": "expand_world",

@@ -8,12 +8,12 @@ use std::sync::Arc;
 
 use serde_json::json;
 use tauri::{AppHandle, Emitter, State};
-use wl_agents::{delegate, ProducerSuggestion};
+use wl_agents::{delegate, ProducerSuggestion, TaskKind};
 use wl_core::IssueStatus;
 use wl_engine::{EventSink, ThoughtRelay};
 use wl_store::{AgentRun, PmMessage};
 
-use crate::commands::dispatch::{self, DispatchOutcome};
+use crate::commands::dispatch;
 use crate::error::AppError;
 use crate::settings::Settings;
 use crate::sink::TauriSink;
@@ -42,12 +42,20 @@ pub async fn pm_chat(
     state: State<'_, AppState>,
     world_id: String,
     message: String,
+    selected: Option<ProducerSuggestion>,
     autonomy_mode: Option<String>,
 ) -> Result<Vec<PmMessage>, AppError> {
     let message = message.trim().to_string();
     if message.is_empty() {
         return Err(AppError::bad_request("说点什么再发给我"));
     }
+    // 用户点的是历史建议：清掉上次的派发痕迹，交回产品经理重新判断。
+    let selected = selected.map(|mut action| {
+        action.auto = false;
+        action.status.clear();
+        action.job_id.clear();
+        action
+    });
     let world = state
         .db
         .get_world(&world_id)?
@@ -93,17 +101,26 @@ pub async fn pm_chat(
         &open_issues,
         &pairs,
         &active_tasks,
+        selected.as_ref(),
         &message,
     )
     .await
     .map_err(|e| AppError::new("producer", "产品经理没有接上话").with_detail(e.to_string()))?;
     relay.flush_all();
 
+    // 模型这一轮可能跑了几十秒，派发前再确认一次团队状态。
+    let busy = dispatch::busy_jobs(&state.jobs, &world_id);
+
     // 先把类型与接单人归一化：模型写错 kind 也不会让任务掉在地上。
     delegate::normalize_suggestions(&mut out.suggestions, &message);
 
-    // 用户把决定权交出来，或直接下了命令：产品经理自己派活。
+    // 派不派、派哪条，由产品经理的 decision 决定；
+    // 用户点选建议只是把选择权交回给它，不再由前端直接开工。
+    let decision = out.decision.trim().to_ascii_lowercase();
+    let allow_dispatch = settings.generation.producer_auto || selected.is_some();
+    let mut target: Option<(Option<usize>, ProducerSuggestion)> = None;
     let mut dispatch_note = String::new();
+
     if !busy.is_empty() {
         for suggestion in &mut out.suggestions {
             suggestion.auto = false;
@@ -114,26 +131,82 @@ pub async fn pm_chat(
             .collect::<Vec<_>>()
             .join("、");
         dispatch_note = format!("\n\n{waiting} 还在跑，这一轮我先不重复派任务；等它结束再动手。");
-    } else if settings.generation.producer_auto {
-        if let Some(index) = delegate::pick_auto(&message, &out.suggestions) {
-            let suggestion = out.suggestions[index].clone();
-            match dispatch::dispatch(
-                &app,
-                state.inner(),
-                &world_id,
-                suggestion,
-                &message,
-                autonomy_mode.clone(),
-            ) {
-                Ok(outcome) => {
+    } else if allow_dispatch {
+        match decision.as_str() {
+            "ask" | "decline" => {
+                // 产品经理明确要先问或先不做，尊重它的判断。
+            }
+            "execute" => {
+                let auto = out
+                    .suggestions
+                    .iter()
+                    .position(|s| s.auto && TaskKind::from_suggestion(s).executable());
+                if let Some(index) = auto {
+                    target = Some((Some(index), out.suggestions[index].clone()));
+                } else if let Some(chosen) = selected.clone() {
+                    target = Some((None, chosen));
+                } else if let Some(index) = out
+                    .suggestions
+                    .iter()
+                    .position(|s| TaskKind::from_suggestion(s).executable())
+                {
+                    target = Some((Some(index), out.suggestions[index].clone()));
+                }
+            }
+            _ => {
+                // 模型没给 decision：用户点选时，只要回复不是在问，就按选中项执行；
+                // 普通对话沿用原来的确定性派发规则。
+                if let Some(chosen) = selected.clone() {
+                    if !delegate::reply_needs_confirmation(&out.reply) {
+                        let auto = out.suggestions.iter().position(|s| {
+                            s.auto && TaskKind::from_suggestion(s).executable()
+                        });
+                        target = auto
+                            .map(|index| (Some(index), out.suggestions[index].clone()))
+                            .or(Some((None, chosen)));
+                    }
+                } else if let Some(index) = delegate::pick_auto(&message, &out.suggestions) {
+                    target = Some((Some(index), out.suggestions[index].clone()));
+                }
+            }
+        }
+    }
+
+    if let Some((index, suggestion)) = target {
+        match dispatch::dispatch(
+            &app,
+            state.inner(),
+            &world_id,
+            suggestion.clone(),
+            &message,
+            autonomy_mode.clone(),
+        ) {
+            Ok(outcome) => {
+                if let Some(index) = index {
                     out.suggestions[index].status = "dispatched".into();
                     out.suggestions[index].job_id = outcome.job_id.clone();
-                    dispatch_note = format!("\n\n{}", outcome.message);
+                } else {
+                    // 用户点的是历史建议：把这次派出的任务带回本轮回复，
+                    // 界面才能把「已派出」标在对应按钮上。
+                    let mut dispatched = suggestion;
+                    dispatched.status = "dispatched".into();
+                    dispatched.job_id = outcome.job_id.clone();
+                    if let Some(index) = out.suggestions.iter().position(|item| {
+                        item.label == dispatched.label && item.kind == dispatched.kind
+                    }) {
+                        out.suggestions[index].status = "dispatched".into();
+                        out.suggestions[index].job_id = outcome.job_id.clone();
+                    } else {
+                        out.suggestions.insert(0, dispatched);
+                    }
                 }
-                Err(err) => {
+                dispatch_note = format!("\n\n{}", outcome.message);
+            }
+            Err(err) => {
+                if let Some(index) = index {
                     out.suggestions[index].status = "failed".into();
-                    dispatch_note = format!("\n\n想直接派出去，但没成功：{}", err.message);
                 }
+                dispatch_note = format!("\n\n想直接派出去，但没成功：{}", err.message);
             }
         }
     }
@@ -200,26 +273,4 @@ pub async fn pm_chat(
     }
 
     Ok(vec![user_message, reply])
-}
-
-/// 用户点选一条建议：把任务交给对应 Agent。
-///
-/// 这里不要求前端理解 `kind` 的全部同义词——归一化在宿主完成，前端只负责显示
-/// 返回的 `assignee` 与 `jobId`。
-#[tauri::command]
-pub fn pm_dispatch(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    world_id: String,
-    suggestion: ProducerSuggestion,
-    autonomy_mode: Option<String>,
-) -> Result<DispatchOutcome, AppError> {
-    dispatch::dispatch(
-        &app,
-        state.inner(),
-        &world_id,
-        suggestion,
-        "",
-        autonomy_mode,
-    )
 }

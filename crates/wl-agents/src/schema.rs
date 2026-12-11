@@ -95,6 +95,10 @@ pub fn producer() -> Value {
         "required": ["reply", "suggestions"],
         "properties": {
             "reply": {"type": "string"},
+            "decision": {
+                "type": "string",
+                "enum": ["execute", "ask", "decline"]
+            },
             "suggestions": {
                 "type": "array",
                 "maxItems": 4,

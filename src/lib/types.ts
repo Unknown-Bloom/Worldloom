@@ -281,15 +281,6 @@ export interface ProducerSuggestion {
   jobId?: string;
 }
 
-/** `pm_dispatch` 的返回值。 */
-export interface PmDispatchResult {
-  kind: string;
-  assignee: string;
-  jobId: string;
-  message: string;
-  navigate: string;
-}
-
 export interface PmMessage {
   id: string;
   worldId: string;

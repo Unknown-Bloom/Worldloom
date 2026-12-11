@@ -129,6 +129,9 @@ pub struct ProducerSuggestion {
 pub struct ProducerOutput {
     #[serde(default)]
     pub reply: String,
+    /// `execute` / `ask` / `decline`。空串表示模型没给判断，宿主按旧规则兜底。
+    #[serde(default)]
+    pub decision: String,
     #[serde(default)]
     pub suggestions: Vec<ProducerSuggestion>,
 }

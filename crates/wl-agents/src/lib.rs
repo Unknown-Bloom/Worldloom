@@ -43,7 +43,7 @@ pub use baseline::{build_baseline, build_baseline_scoped, resolve_seed_entities,
 pub use ctx::{AgentCtx, AgentObserver, AgentProfile, AgentProfiles, AgentTrace};
 pub use delegate::{
     dispatch_note, looks_like_command, normalize_suggestion, normalize_suggestions, pick_auto,
-    TaskKind,
+    reply_needs_confirmation, TaskKind,
 };
 pub use fixtures::mock_fixtures;
 pub use import::{
