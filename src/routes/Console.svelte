@@ -351,6 +351,7 @@
           stageText = result.assignee ? `已交给 ${result.assignee} · 正在开写` : '正在开写';
         }
         toast(result.message || '任务已交给团队');
+        markDispatched(action, result.jobId);
         watchJob(result.jobId);
         return;
       }
@@ -359,6 +360,18 @@
     } catch (error) {
       toast(`派发失败：${errorText(error)}`, 'error');
     }
+  }
+
+  /** 用户点选的任务也标成「已派出」，与产品经理自动派活保持同一套反馈。 */
+  function markDispatched(action: ProducerSuggestion, dispatchedJobId: string): void {
+    messages = messages.map((message) => ({
+      ...message,
+      suggestions: message.suggestions.map((item) =>
+        item.label === action.label && item.kind === action.kind
+          ? { ...item, status: 'dispatched', jobId: dispatchedJobId }
+          : item
+      )
+    }));
   }
 
   async function start(count = 1, guidance = ''): Promise<void> {
@@ -528,6 +541,7 @@
             title="织理的思考链"
             empty="正在请求模型，第一段推理马上到…"
             maxHeight={220}
+            filterable
           />
         </div>
       {/if}
@@ -659,6 +673,7 @@
             title="本轮 Agent 思考过程"
             empty={running || expanding ? '正在请求模型，第一段推理马上到…' : '还没有思考记录。开始一章或补一次设定后，这里会显示模型的推理流。'}
             maxHeight={360}
+            filterable
           />
         </div>
       {/if}

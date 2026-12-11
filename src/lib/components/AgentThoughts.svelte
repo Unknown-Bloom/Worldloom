@@ -7,6 +7,8 @@
     empty?: string;
     maxHeight?: number;
     title?: string;
+    /** 是否显示按 Agent 过滤的胶囊；Agent 多于一个时才出现。 */
+    filterable?: boolean;
   }
 
   let {
@@ -14,16 +16,33 @@
     active = false,
     empty = 'Agent 还没有发出任何动静。',
     maxHeight = 300,
-    title = 'Agent 工作记录'
+    title = 'Agent 工作记录',
+    filterable = false
   }: Props = $props();
 
   let box = $state<HTMLDivElement | null>(null);
   /** 用户往上翻时暂停自动跟随，免得新思考把正在看的内容顶走。 */
   let stick = $state(true);
+  let selected = $state('');
+
+  const agents = $derived.by(() => {
+    const counts = new Map<string, number>();
+    for (const line of lines) {
+      counts.set(line.agent, (counts.get(line.agent) ?? 0) + 1);
+    }
+    return [...counts.entries()].map(([name, count]) => ({ name, count }));
+  });
+  const shown = $derived(selected ? lines.filter((line) => line.agent === selected) : lines);
 
   $effect(() => {
-    void lines.length;
-    void lines[lines.length - 1]?.detail.length;
+    if (selected && !lines.some((line) => line.agent === selected)) {
+      selected = '';
+    }
+  });
+
+  $effect(() => {
+    void shown.length;
+    void shown[shown.length - 1]?.detail.length;
     const node = box;
     if (!node || !stick) return;
     const raf = requestAnimationFrame(() => {
@@ -74,8 +93,30 @@
     {#if !stick}
       <button class="follow" type="button" onclick={toBottom}>回到底部</button>
     {/if}
-    <span class="thought-count">{lines.length} 条</span>
+    <span class="thought-count">{shown.length} 条</span>
   </div>
+  {#if filterable && agents.length > 1}
+    <div class="agent-filter" role="group" aria-label="按 Agent 过滤">
+      <button
+        type="button"
+        class="chip"
+        aria-pressed={!selected}
+        onclick={() => (selected = '')}
+      >
+        全部<span>{lines.length}</span>
+      </button>
+      {#each agents as agent (agent.name)}
+        <button
+          type="button"
+          class="chip"
+          aria-pressed={selected === agent.name}
+          onclick={() => (selected = agent.name)}
+        >
+          {agent.name}<span>{agent.count}</span>
+        </button>
+      {/each}
+    </div>
+  {/if}
   <div
     class="box"
     style={`max-height:${maxHeight}px`}
@@ -84,10 +125,10 @@
     role="log"
     aria-live="polite"
   >
-    {#if lines.length === 0}
+    {#if shown.length === 0}
       <p class="empty">{empty}</p>
     {:else}
-      {#each lines as line, index (index)}
+      {#each shown as line, index (index)}
         <div class="row" class:error={line.kind === 'error'}>
           <span class="t">{line.ts}</span>
           <div class="main">
@@ -162,6 +203,48 @@
 
   .follow:hover {
     background: rgba(169, 180, 147, 0.12);
+  }
+
+  .agent-filter {
+    display: flex;
+    gap: 5px;
+    padding: 7px 12px 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .agent-filter::-webkit-scrollbar {
+    display: none;
+  }
+
+  .chip {
+    flex: none;
+    padding: 2px 7px;
+    border: 1px solid rgba(244, 239, 228, 0.18);
+    border-radius: 2px;
+    background: transparent;
+    color: rgba(244, 239, 228, 0.55);
+    font-family: var(--sans);
+    font-size: 9px;
+    letter-spacing: 0.03em;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .chip span {
+    margin-left: 4px;
+    color: rgba(244, 239, 228, 0.32);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .chip[aria-pressed='true'] {
+    border-color: rgba(169, 180, 147, 0.5);
+    background: rgba(169, 180, 147, 0.12);
+    color: #a9b493;
+  }
+
+  .chip[aria-pressed='true'] span {
+    color: rgba(169, 180, 147, 0.72);
   }
 
   .live {
