@@ -56,7 +56,7 @@
 | `wl-text` | bigram、BM25、图扩展、整条打包、文风指纹、L0 lint | 状态变更、DB |
 | `wl-ingest` | 编码识别、docx/epub/txt/md 解析、切章 | 状态应用、DB |
 | `wl-store` | 迁移、仓储、FTS5、快照持久化（序列化 `WorldState`/`Snapshot`） | 状态语义决策 |
-| `wl-agents` | 11 类 Agent、稽核三件套、引擎循环；**构造 `Delta`** | 直接落库、直接改 canon、直接读 store |
+| `wl-agents` | 14 类 Agent、稽核三件套、引擎循环；**构造 `Delta`** | 直接落库、直接改 canon、直接读 store |
 | `worldloom-cli` | 无头演示与验收脚本 | 业务逻辑 |
 | `src-tauri` | 薄命令层、事件、Tauri 配置、装配 | 业务逻辑 |
 

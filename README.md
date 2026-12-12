@@ -60,7 +60,7 @@
 wl-core     领域模型与状态层（事实、delta、不变量）
    ↑
 wl-store    SQLite 仓储 · 快照 · FTS5        wl-llm     Provider 抽象 · 契约校验 · 自愈
-wl-text     CJK bigram · BM25 · 上下文打包    wl-agents  11 类 Agent · 稽核三件套
+wl-text     CJK bigram · BM25 · 上下文打包    wl-agents  14 类 Agent · 稽核三件套
 wl-ingest   编码识别 · docx/epub 解析 · 切章
    ↑
 wl-engine   一拍调度 · 断点续跑 · 预算 · 事件
@@ -114,10 +114,13 @@ cargo run -p worldloom-cli -- demo --out /tmp/wl_demo
 
 ```bash
 pnpm install
-pnpm build                                  # 前端产物 → dist/
-cargo build -p worldloom-app                # 需先起静态服务（devUrl 指向 1420）
-(cd dist && python3 -m http.server 1420 &)
-./target/debug/worldloom-app
+pnpm tauri dev                              # 前端 dev server 固定 1420，与 tauri.conf.json 对齐
+```
+
+打包 release 二进制：
+
+```bash
+pnpm tauri build --no-bundle
 ```
 
 ### 安卓
@@ -149,4 +152,4 @@ CI 见 [`.github/workflows/android.yml`](.github/workflows/android.yml)。
 
 ## 许可
 
-私有项目，未授权。
+MIT License。见 [`LICENSE`](LICENSE)。

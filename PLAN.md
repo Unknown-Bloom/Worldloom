@@ -408,7 +408,7 @@ let chunks = split_by_estimated_tokens(&complete, budget);
 │  ┌──────────────── Rust Core (src-tauri) ────────────────────────┐  │
 │  │  commands/   薄命令层，只做参数校验与转发                        │  │
 │  │  engine/     tick 调度、job 队列、取消、checkpoint、预算         │  │
-│  │  agents/     11 类 Agent + ContextBuilder                      │  │
+│  │  agents/     14 类 Agent + ContextBuilder                      │  │
 │  │  state/      delta 应用、不变量校验、快照、投影                  │  │
 │  │  audit/      lint（机械）→ audit（语义）→ gate（确定性）         │  │
 │  │  ingest/     parse / split / extract / reconcile / baseline     │  │

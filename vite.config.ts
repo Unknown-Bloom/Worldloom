@@ -10,7 +10,7 @@ export default defineConfig({
     assetsInlineLimit: 8192
   },
   server: {
-    port: 5173,
+    port: 1420,
     strictPort: true
   }
 });

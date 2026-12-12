@@ -20,7 +20,7 @@
 | `crates/wl-text/**` | text 模块 | bigram、BM25、图扩展、打包、文风、L0 lint |
 | `crates/wl-ingest/**` | ingest 模块 | 编码、docx/epub/txt/md 解析、切章 |
 | `crates/wl-store/**` | store 模块 | 迁移、仓储、FTS5、快照持久化 |
-| `crates/wl-agents/**` | agents 模块 | 11 类 Agent、稽核三件套、引擎循环 |
+| `crates/wl-agents/**` | agents 模块 | 14 类 Agent、稽核三件套、引擎循环 |
 | `crates/worldloom-cli/**` | 产品总监 / 集成 | 无头演示与验收脚本 |
 | `src-tauri/**` | 产品总监 / 集成 | 命令层、事件、Tauri 配置 |
 | `src/**` | 前端模块 | Svelte UI |
