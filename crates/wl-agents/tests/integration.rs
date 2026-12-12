@@ -413,3 +413,112 @@ async fn extract_transcript_is_append_only_for_prefix_cache() {
         .is_some_and(|m| m.content.contains("第二段")));
     assert_eq!(transcript.messages.len(), 5, "根消息 + 两批 user/assistant");
 }
+
+/// 稽核一次只辩驳一轮，而不是每条问题都带着整章正文再请求一次。
+#[tokio::test]
+async fn audit_batches_all_issues_into_one_advocate_call() {
+    struct Counting {
+        tasks: std::sync::Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl wl_llm::LlmProvider for Counting {
+        fn name(&self) -> &str {
+            "counting"
+        }
+        fn capabilities(&self) -> wl_llm::Capabilities {
+            wl_llm::Capabilities {
+                json_schema: false,
+                streaming: false,
+                max_context: 128_000,
+            }
+        }
+        async fn complete(
+            &self,
+            req: wl_llm::CompletionRequest,
+        ) -> Result<wl_llm::CompletionResponse, wl_llm::LlmError> {
+            let task = req.task.clone().unwrap_or_default();
+            self.tasks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(task.clone());
+            let text = match task.as_str() {
+                "auditor" => serde_json::json!({
+                    "issues": [
+                        {"code": "a", "type": "timeline", "claim": "c1", "confidence": 0.8,
+                         "evidence": [{"source_id": "ch1", "start_line": 2, "end_line": 2}],
+                         "explanation": "e1"},
+                        {"code": "b", "type": "ability", "claim": "c2", "confidence": 0.8,
+                         "evidence": [{"source_id": "ch1", "start_line": 2, "end_line": 2}],
+                         "explanation": "e2"},
+                        {"code": "c", "type": "item", "claim": "c3", "confidence": 0.8,
+                         "evidence": [{"source_id": "ch1", "start_line": 2, "end_line": 2}],
+                         "explanation": "e3"}
+                    ],
+                    "checked": ["timeline", "ability", "item"]
+                })
+                .to_string(),
+                "advocate" => serde_json::json!({
+                    "rebuttals": [
+                        {"issue_code": "a", "verdict": "uphold"},
+                        {"issue_code": "b", "verdict": "uphold"},
+                        {"issue_code": "c", "verdict": "uphold"}
+                    ]
+                })
+                .to_string(),
+                _ => "{}".into(),
+            };
+            Ok(wl_llm::CompletionResponse {
+                text,
+                model: "counting".into(),
+                usage: wl_llm::Usage {
+                    prompt_tokens: 10,
+                    completion_tokens: 5,
+                },
+                finish_reason: Some("stop".into()),
+                reasoning: None,
+                cache_hit_tokens: 0,
+                cache_miss_tokens: 0,
+                latency_ms: 1,
+            })
+        }
+    }
+
+    let provider = Counting {
+        tasks: std::sync::Mutex::new(Vec::new()),
+    };
+    let ctx = AgentCtx::new(&provider, "counting");
+    let state = WorldState::empty("w1");
+    let report = audit(
+        &ctx,
+        AuditRequest {
+            world_id: "w1".into(),
+            chapter_id: "ch1".into(),
+            chapter_idx: 1,
+            text: "第一行\n第二行\n第三行",
+            state: &state,
+            prior_issues: &[],
+            lint: &LintConfig::default(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.stats.l2, 3);
+
+    let tasks = provider.tasks.lock().expect("tasks");
+    assert_eq!(
+        tasks
+            .iter()
+            .filter(|task| task.as_str() == "auditor")
+            .count(),
+        1
+    );
+    assert_eq!(
+        tasks
+            .iter()
+            .filter(|task| task.as_str() == "advocate")
+            .count(),
+        1,
+        "3 条问题应合并为一次辩驳，实际调用：{tasks:?}"
+    );
+}

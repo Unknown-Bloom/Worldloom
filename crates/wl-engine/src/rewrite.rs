@@ -256,6 +256,7 @@ fn beat_for(chapter: &Chapter, issue: &Issue) -> Beat {
         conflict: issue.explanation.clone(),
         stakes: "保持读者对本章的信任".into(),
         turn: issue.suggested_fix.clone(),
+        scenes: Vec::new(),
         cast: Vec::new(),
         location: String::new(),
         hooks_to_advance: Vec::new(),

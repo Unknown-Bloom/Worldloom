@@ -448,6 +448,8 @@ export interface Beat {
   tension: '低' | '中' | '高';
   focus: string[];
   note: string;
+  /** 3-5 个场景节点：地点 + 谁做什么 + 冲突/转折。 */
+  scenes?: string[];
 }
 
 export interface LogLine {

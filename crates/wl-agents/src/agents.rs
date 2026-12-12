@@ -579,8 +579,19 @@ pub async fn writer(
             .collect::<Vec<_>>()
             .join("\n")
     };
+    // 目标字数给成明确区间：只说「约 N 字」时，模型普遍会写到一半就收尾。
+    let target = target_words.max(200);
+    let floor = (target as f32 * 0.9).round() as u32;
+    let ceiling = (target as f32 * 1.1).round() as u32;
+    let scene_count = beat.scenes.len().clamp(4, 6) as u32;
+    let per_scene = (target / scene_count).max(300);
     let user = format!(
-        "目标字数：约 {target_words} 字（务必落在此区间附近）。\n\n节拍：\n{}\n\n裁定结果：\n{}\n\n上下文（前情与设定）：\n{context}\n\n文风样本：\n{style_sample}\n\n硬约束：\n{constraints_text}\n\n请写本章正文。",
+        "目标字数：{target} 字（硬性区间 {floor}-{ceiling} 字）。\n\
+         分场：先拆 {scene_count} 个场景，每场约 {per_scene} 字；每场都要有具体地点、动作、对话和一个小转折。\n\
+         如果主线提前写完，扩写已有场景的后果、对话与感官细节，不要用概述跳时间，也不要新增未经裁定的大转折。\n\
+         低于 {floor} 字视为未完成，会被打回重写。\n\n\
+         节拍：\n{}\n\n裁定结果：\n{}\n\n上下文（前情与设定）：\n{context}\n\n\
+         文风样本：\n{style_sample}\n\n硬约束：\n{constraints_text}\n\n请写本章正文。",
         j(beat),
         j(outcome)
     );

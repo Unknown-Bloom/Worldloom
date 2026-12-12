@@ -527,8 +527,10 @@ pub async fn run(deps: EngineDeps<'_>, opts: RunOptions) -> Result<RunReport, En
         let chapter_id = format!("ch_{}_{:03}", opts.world_id, chapter_idx);
         ticker.set_chapter(chapter_idx, &chapter_id);
         let mut rewrites = 0u32;
+        // 字数不足只补写一次，避免为了凑字数反复重写把成本翻倍。
+        let mut length_retried = false;
         let mut report;
-        let mut critic_report: wl_agents::CriticOutput;
+        let mut critic_report: Option<wl_agents::CriticOutput> = None;
 
         loop {
             let prior = deps.db.issues_for_chapter(&chapter_id).unwrap_or_default();
@@ -551,13 +553,18 @@ pub async fn run(deps: EngineDeps<'_>, opts: RunOptions) -> Result<RunReport, En
                 message: "稽核与评审并行".into(),
                 cost_cny: ticker.cost,
             });
-            let (audit_res, critic_res) = tokio::join!(
-                wl_agents::audit(&ticker.ctx, audit_req),
-                wl_agents::critic(&ticker.ctx, &draft.chapter.body_md)
-            );
-            report = audit_res?;
+            // Critic 只服务产品经理终审。终审关掉时不必让整章再多跑一个模型。
+            if opts.producer_review {
+                let (audit_res, critic_res) = tokio::join!(
+                    wl_agents::audit(&ticker.ctx, audit_req),
+                    wl_agents::critic(&ticker.ctx, &draft.chapter.body_md)
+                );
+                report = audit_res?;
+                critic_report = Some(critic_res?);
+            } else {
+                report = wl_agents::audit(&ticker.ctx, audit_req).await?;
+            }
             namespace_issues(&chapter_id, &mut report.issues);
-            critic_report = critic_res?;
             ticker.flush();
 
             let blockers: Vec<&Issue> = report
@@ -565,18 +572,37 @@ pub async fn run(deps: EngineDeps<'_>, opts: RunOptions) -> Result<RunReport, En
                 .iter()
                 .filter(|i| i.severity == Severity::Blocker)
                 .collect();
-            if blockers.is_empty() || rewrites >= opts.rewrite_limit {
+            let words = wl_ingest::count_words_zh(&draft.chapter.body_md);
+            let floor = (opts.target_words as f32 * 0.85).round() as usize;
+            let too_short = opts.target_words > 0 && words < floor;
+            let need_length_fix = too_short && !length_retried;
+            if (blockers.is_empty() && !need_length_fix) || rewrites >= opts.rewrite_limit {
                 break;
             }
             rewrites += 1;
+            if need_length_fix {
+                length_retried = true;
+            }
             constraints = blockers
                 .iter()
                 .map(|i| format!("必须修复：{}。建议：{}", i.explanation, i.suggested_fix))
                 .collect();
+            if too_short {
+                constraints.push(format!(
+                    "当前正文只有 {words} 字，低于目标 {} 字的下限（{floor} 字）。\
+                     不要改变情节走向，扩写已有场景：补足地点、动作、对话、感官细节与人物反应；\
+                     至少写到 {floor} 字，不要用概述跳时间，也不要新增未经裁定的大转折。",
+                    opts.target_words
+                ));
+            }
             deps.sink.emit(EngineEvent::Progress {
                 stage: "rewrite".into(),
                 progress: 0.7,
-                message: format!("阻断项 {} 条，第 {} 次重写", blockers.len(), rewrites),
+                message: if blockers.is_empty() {
+                    format!("正文 {words} 字偏短，补写到 {floor} 字")
+                } else {
+                    format!("阻断项 {} 条，第 {} 次重写", blockers.len(), rewrites)
+                },
                 cost_cny: ticker.cost,
             });
             draft = wl_agents::writer(
@@ -601,6 +627,9 @@ pub async fn run(deps: EngineDeps<'_>, opts: RunOptions) -> Result<RunReport, En
                 message: "产品经理终审".into(),
                 cost_cny: ticker.cost,
             });
+            let critic_report = critic_report
+                .as_ref()
+                .expect("producer_review 开启时每轮都会跑 Critic");
             let review = wl_agents::producer_review(
                 &ticker.ctx,
                 &world,
@@ -608,7 +637,7 @@ pub async fn run(deps: EngineDeps<'_>, opts: RunOptions) -> Result<RunReport, En
                 &beat,
                 &draft.chapter.body_md,
                 &report.issues,
-                &critic_report,
+                critic_report,
                 &opts.guidance,
             )
             .await?;
@@ -668,6 +697,14 @@ pub async fn run(deps: EngineDeps<'_>, opts: RunOptions) -> Result<RunReport, En
                     constraints.push(
                         "只修产品终审指出的问题，不要新增未经裁定的剧情或改动世界铁律。".into(),
                     );
+                    let review_words = wl_ingest::count_words_zh(&draft.chapter.body_md);
+                    let review_floor = (opts.target_words as f32 * 0.85).round() as usize;
+                    if opts.target_words > 0 && review_words < review_floor {
+                        constraints.push(format!(
+                            "正文当前 {review_words} 字，重写时至少写到 {review_floor} 字；\
+                             只扩写细节与场景，不改变情节走向。"
+                        ));
+                    }
                     deps.sink.emit(EngineEvent::Progress {
                         stage: "rewrite".into(),
                         progress: 0.79,

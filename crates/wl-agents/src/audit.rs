@@ -46,14 +46,24 @@ pub async fn audit(ctx: &AgentCtx<'_>, req: AuditRequest<'_>) -> Result<AuditRep
     let auditor_out = crate::agents::auditor(ctx, &numbered, req.state, req.prior_issues).await?;
     stats.l2 = auditor_out.issues.len();
 
-    // 逐条 advocate（串行；本 crate 不引入 futures）。
-    let mut rebuttals: Vec<Rebuttal> = Vec::new();
-    for draft in &auditor_out.issues {
-        let provisional = draft_to_provisional_issue(draft, &req.world_id, &req.chapter_id);
-        let adv =
-            crate::agents::advocate(ctx, &numbered, std::slice::from_ref(&provisional)).await?;
-        rebuttals.extend(adv.rebuttals);
-    }
+    // 一次辩驳所有问题，而不是逐条串行调模型。
+    // 以前每条问题都要带着整章正文再请求一次；5 条问题就是 5 个串行往返，
+    // 既慢又贵，而且每条看到的证据完全相同。
+    // 只辩驳「有引文且置信度够」的问题：低于 0.3 的 draft 在 L3 本来就只会挂起，
+    // 没有证据的 draft 也会被引文校验丢弃，不值得再花一次模型调用。
+    let defendable: Vec<wl_core::Issue> = auditor_out
+        .issues
+        .iter()
+        .filter(|draft| !draft.evidence.is_empty() && draft.confidence >= 0.30)
+        .map(|draft| draft_to_provisional_issue(draft, &req.world_id, &req.chapter_id))
+        .collect();
+    let rebuttals: Vec<Rebuttal> = if defendable.is_empty() {
+        Vec::new()
+    } else {
+        crate::agents::advocate(ctx, &numbered, &defendable)
+            .await?
+            .rebuttals
+    };
 
     // ---------- L3：四道确定性门 ----------
     let locked_ids: Vec<String> = req

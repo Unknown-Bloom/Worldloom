@@ -157,6 +157,12 @@ fn showrunner_ch1() -> String {
         "conflict": "他必须卖掉一段关于母亲的记忆，才换得到名字的线索",
         "stakes": "卖掉后他将不再记得母亲的脸",
         "turn": "交易对手墨雨认出了他被抹去的姓氏",
+        "scenes": [
+            "黑市入口：林昭用假记忆换入场资格",
+            "摊位前：他挑出关于母亲的一段记忆估价",
+            "讨价还价：墨雨试探他为何急着卖掉它",
+            "成交前：墨雨看见铜钱，叫出他被抹去的姓"
+        ],
         "cast": ["char_linzhao", "char_moyu"],
         "location": "loc_blackmarket",
         "hooks_to_advance": ["hook_name_search"],
@@ -170,6 +176,12 @@ fn showrunner_ch2() -> String {
         "conflict": "档案库只认记忆开门，他必须献出一段真实的往事",
         "stakes": "献错记忆会被永远困在库里",
         "turn": "他在名册上看到自己的名字被人为抹去",
+        "scenes": [
+            "档案库门外：林昭观察只认记忆的门",
+            "门内走廊：他献出一段童年往事换取通行",
+            "名册室：他在涂改痕迹里找自己的条目",
+            "灯灭前：他看清名字被谁抹掉"
+        ],
         "cast": ["char_linzhao"],
         "location": "loc_archive",
         "hooks_to_advance": ["hook_name_search"],
@@ -183,6 +195,12 @@ fn showrunner_ch3() -> String {
         "conflict": "取回真名要付出遗忘墨雨的代价",
         "stakes": "他将失去唯一记得他的人",
         "turn": "墨雨替他做了选择",
+        "scenes": [
+            "底层楼梯：两人听见档案库的呼吸声",
+            "真名柜前：林昭必须交出关于墨雨的记忆",
+            "僵持：墨雨先一步按下取回真名的机关",
+            "出口：他记得自己的名字，却开始忘记她"
+        ],
         "cast": ["char_linzhao", "char_moyu"],
         "location": "loc_archive",
         "hooks_to_advance": ["hook_name_search"],

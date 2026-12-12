@@ -177,6 +177,9 @@ pub struct Beat {
     pub conflict: String,
     pub stakes: String,
     pub turn: String,
+    /// 3-5 个可写的场景节点：地点 + 谁做什么 + 冲突/转折。给 Writer 写长用的骨架。
+    #[serde(default)]
+    pub scenes: Vec<String>,
     #[serde(default)]
     pub cast: Vec<String>,
     #[serde(default)]

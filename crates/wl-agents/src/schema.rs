@@ -242,6 +242,11 @@ fn beat() -> Value {
             "conflict": {"type": "string"},
             "stakes": {"type": "string"},
             "turn": {"type": "string"},
+            "scenes": {
+                "type": "array",
+                "items": {"type": "string"},
+                "maxItems": 6
+            },
             "cast": string_array(),
             "location": {"type": "string"},
             "hooks_to_advance": string_array(),

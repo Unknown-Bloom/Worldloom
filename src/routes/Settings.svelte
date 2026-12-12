@@ -726,6 +726,8 @@
       <p class="agent-note">
         思考强度只对支持思考的模型生效（DeepSeek V4、OpenAI o 系列等），普通模型会安静地忽略。
         提示词留空表示使用内置默认；你的修改会在下一次调用这个 Agent 时生效。
+        强度越高越慢越贵：日常写作建议 Auditor 用「中」、Advocate 用「低」或「关闭」，
+        复杂设定再调到高/极限。
       </p>
       <div class="agent-list">
         {#each catalog as agent (agent.key)}
