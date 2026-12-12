@@ -10,12 +10,8 @@ use wl_llm::{LlmProvider, MockConfig, MockProvider, OpenAiConfig, OpenAiProvider
 
 use crate::settings::Settings;
 
-/// 生成任务的单次请求上限：两千字中文大约 40–90 秒，留一倍余量。
-const RUN_TIMEOUT_SECS: u64 = 300;
 /// 生成任务的连接上限。
 const RUN_CONNECT_SECS: u64 = 10;
-/// 生成任务的重试次数。
-const RUN_RETRIES: u32 = 2;
 
 /// 连接测试的单次请求上限。
 pub const PROBE_TIMEOUT_SECS: u64 = 12;
@@ -37,9 +33,10 @@ pub fn build(settings: &Settings) -> Result<Arc<dyn LlmProvider>, String> {
     }
     Ok(Arc::new(build_openai(
         settings,
-        RUN_TIMEOUT_SECS,
+        // 超时与重试都由设置页控制：慢模型 / 极限思考可以调高，不替用户省钱。
+        settings.limits.request_timeout_secs.max(10),
         RUN_CONNECT_SECS,
-        RUN_RETRIES,
+        settings.limits.request_retries,
         // 生成任务不再全局关思考：每个 Agent 的强度由请求里的 `thinking` 决定。
         false,
     )?))

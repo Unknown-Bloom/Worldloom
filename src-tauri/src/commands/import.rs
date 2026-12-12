@@ -491,6 +491,8 @@ pub async fn import_run(
         settings.provider.model.clone(),
         settings.import_profiles(),
         settings.import.max_output_tokens,
+        settings.limits.max_repairs,
+        settings.limits.truncation_max_tokens,
         settings.import.batch_chapters as usize,
         checkpoint_path,
         settings.import.show_thinking,
@@ -549,6 +551,8 @@ pub async fn import_plan(
                         .with_observer(plan_observer.clone());
                     ctx.temperature = 0.2;
                     ctx.max_tokens = settings.import.max_output_tokens.max(512);
+                    ctx.max_repairs = settings.limits.max_repairs;
+                    ctx.max_tokens_ceiling = settings.limits.truncation_max_tokens;
                     emit_thought(
                         &app,
                         "plan",
@@ -748,6 +752,8 @@ pub async fn import_run_plan(
         settings.provider.model.clone(),
         settings.import_profiles(),
         settings.import.max_output_tokens,
+        settings.limits.max_repairs,
+        settings.limits.truncation_max_tokens,
         settings.import.batch_chapters as usize,
         checkpoint_path,
         settings.import.show_thinking,
@@ -1954,6 +1960,8 @@ fn spawn_import_job(
     model: String,
     agents: wl_agents::AgentProfiles,
     max_output_tokens: u32,
+    max_repairs: u32,
+    max_tokens_ceiling: u32,
     batch_chapters: usize,
     checkpoint_path: Option<PathBuf>,
     show_thinking: bool,
@@ -1991,6 +1999,8 @@ fn spawn_import_job(
             settings_text,
             budget_cny: 0.0,
             max_output_tokens,
+            max_repairs,
+            max_tokens_ceiling,
             batch_chapters,
             checkpoint_path,
             show_thinking,

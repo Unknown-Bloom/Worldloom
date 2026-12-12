@@ -16,13 +16,15 @@ use wl_core::{
 };
 use wl_store::AgentRun;
 
-use crate::engine::{EngineDeps, EngineError};
+use crate::engine::{EngineDeps, EngineError, EngineLimits};
 use crate::events::EngineEvent;
 
 pub struct ExpandOptions {
     pub world_id: String,
     /// 用户想扩充的方向，原话即可。
     pub instruction: String,
+    /// 输出、自愈与实体数量上限。
+    pub limits: EngineLimits,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -59,11 +61,11 @@ pub async fn expand_world(
         ctx = ctx.with_observer(observer.clone());
     }
     ctx.temperature = 0.55;
-    // Worldsmith 一次要返回实体/关系/事实/伏笔四组 JSON；4096 token 很容易在
-    // 中文长字段上截断，随后自愈也救不回来。给它留足输出预算。
-    ctx.max_tokens = ctx.max_tokens.max(8192);
+    // 输出预算由设置页决定；默认 8192，绝不至于在中文长字段上轻易截断。
+    opts.limits.apply(&mut ctx);
+    let max_entities = opts.limits.max_entities_per_expand;
     let out: WorldExtendOutput =
-        match wl_agents::worldsmith(&ctx, &world, &state, &opts.instruction).await {
+        match wl_agents::worldsmith(&ctx, &world, &state, &opts.instruction, max_entities).await {
             Ok(out) => out,
             // 自愈耗尽多半是一次想写的条目太多、输出被截断。与其让整轮扩充失败，
             // 不如收缩范围再要一次：只要最关键的两个实体，其余数组允许为空。
@@ -74,13 +76,14 @@ pub async fn expand_world(
                     message: "上次输出没能通过校验，正在收缩范围重试".into(),
                     cost_cny: 0.0,
                 });
+                let compact_entities = max_entities.min(2);
                 let compact = format!(
                     "{}\n\n【系统修正】上一次的结构化输出未通过校验。\
-                     这一次只返回最关键的内容：最多 2 个新实体，relations/facts/hooks \
+                     这一次只返回最关键的内容：最多 {} 个新实体，relations/facts/hooks \
                      可以是空数组；先保证 JSON 完整，再谈丰富。",
-                    opts.instruction
+                    opts.instruction, compact_entities
                 );
-                wl_agents::worldsmith(&ctx, &world, &state, &compact).await?
+                wl_agents::worldsmith(&ctx, &world, &state, &compact, compact_entities).await?
             }
             Err(err) => return Err(err.into()),
         };

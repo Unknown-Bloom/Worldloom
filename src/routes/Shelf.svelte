@@ -18,10 +18,12 @@
   import Sheet from '../lib/components/Sheet.svelte';
   import WorldCard from '../lib/components/WorldCard.svelte';
   import Empty from '../lib/components/Empty.svelte';
+  import ImportWorldSheet from '../lib/components/ImportWorldSheet.svelte';
 
   let worlds = $state<World[]>([]);
   let loading = $state(true);
   let sheetOpen = $state(false);
+  let importOpen = $state(false);
   let creating = $state(false);
   let readingFiles = $state(false);
   let pendingFiles = $state<PendingFile[]>([]);
@@ -187,6 +189,14 @@
     deleteTarget = world;
   }
 
+  function onImported(imported: World[]): void {
+    void load();
+    if (imported.length === 1) {
+      rememberWorld(imported[0].id);
+      navigate(`/world/${imported[0].id}`);
+    }
+  }
+
   async function confirmDelete(): Promise<void> {
     if (!deleteTarget || deleting) return;
     const target = deleteTarget;
@@ -228,10 +238,16 @@
     </p>
   </div>
 
-  <button class="btn btn-primary btn-block new-world" type="button" onclick={openSheet}>
-    <Icon name="plus" size={16} />
-    新建世界
-  </button>
+  <div class="shelf-actions">
+    <button class="btn btn-primary" type="button" onclick={openSheet}>
+      <Icon name="plus" size={16} />
+      新建世界
+    </button>
+    <button class="btn btn-ghost" type="button" onclick={() => (importOpen = true)}>
+      <Icon name="upload" size={16} />
+      导入世界
+    </button>
+  </div>
 
   {#if loading}
     <div class="loading-line">线轴转动</div>
@@ -478,6 +494,12 @@
   {/snippet}
 </Sheet>
 
+<ImportWorldSheet
+  open={importOpen}
+  onclose={() => (importOpen = false)}
+  onimported={onImported}
+/>
+
 <style>
   .shelf-head {
     display: flex;
@@ -513,7 +535,10 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .new-world {
+  .shelf-actions {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 8px;
     margin-bottom: 18px;
   }
 

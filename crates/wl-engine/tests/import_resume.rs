@@ -119,6 +119,8 @@ async fn run(
             settings_text: String::new(),
             budget_cny: 0.0,
             max_output_tokens: 4096,
+            max_repairs: 2,
+            max_tokens_ceiling: 16_384,
             batch_chapters: 2,
             checkpoint_path: Some(checkpoint),
             show_thinking: true,

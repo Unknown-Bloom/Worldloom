@@ -121,6 +121,126 @@ impl Default for ImportConfig {
     }
 }
 
+/// 全局上限。默认值保守，但都能在设置页调高——
+/// 有些用户不差钱，愿意用更长的输出、更多自愈次数和更厚的上下文换质量。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LimitsConfig {
+    /// 写作链（Showrunner / Actor / Writer / 稽核 / 重写 / 扩充）单次输出的 token 上限。
+    #[serde(default = "default_agent_max_tokens")]
+    pub agent_max_tokens: u32,
+    /// 产品经理单轮回复的 token 上限。
+    #[serde(default = "default_producer_max_tokens")]
+    pub producer_max_tokens: u32,
+    /// 结构化输出自愈（回灌重试）次数。
+    #[serde(default = "default_max_repairs")]
+    pub max_repairs: u32,
+    /// 输出被截断时，预算最多抬到多少 token。
+    #[serde(default = "default_truncation_max_tokens")]
+    pub truncation_max_tokens: u32,
+    /// 一次派活最多连写几章。
+    #[serde(default = "default_max_chapters_per_run")]
+    pub max_chapters_per_run: u32,
+    /// 一次设定扩充最多新增几个实体。
+    #[serde(default = "default_max_entities_per_expand")]
+    pub max_entities_per_expand: u32,
+    /// 产品经理一轮最多给几条建议。
+    #[serde(default = "default_max_suggestions")]
+    pub max_suggestions: u32,
+    /// 写作上下文里带最近几章摘要。
+    #[serde(default = "default_context_recent_chapters")]
+    pub context_recent_chapters: u32,
+    /// 设定上下文最多多少字。
+    #[serde(default = "default_context_settings_chars")]
+    pub context_settings_chars: u32,
+    /// 记忆上下文最多多少字。
+    #[serde(default = "default_context_memory_chars")]
+    pub context_memory_chars: u32,
+    /// 检索候选实体数。
+    #[serde(default = "default_context_search_hits")]
+    pub context_search_hits: u32,
+    /// 最终注入的实体数。
+    #[serde(default = "default_context_entities")]
+    pub context_entities: u32,
+    /// 注入的未收伏笔数。
+    #[serde(default = "default_context_hooks")]
+    pub context_hooks: u32,
+    /// 单次模型请求超时（秒）。慢模型或极限思考时可以调高。
+    #[serde(default = "default_request_timeout_secs")]
+    pub request_timeout_secs: u64,
+    /// 网络/限流失败后的重试次数。
+    #[serde(default = "default_request_retries")]
+    pub request_retries: u32,
+}
+
+fn default_agent_max_tokens() -> u32 {
+    8192
+}
+fn default_producer_max_tokens() -> u32 {
+    4096
+}
+fn default_max_repairs() -> u32 {
+    2
+}
+fn default_truncation_max_tokens() -> u32 {
+    16_384
+}
+fn default_max_chapters_per_run() -> u32 {
+    5
+}
+fn default_max_entities_per_expand() -> u32 {
+    6
+}
+fn default_max_suggestions() -> u32 {
+    4
+}
+fn default_context_recent_chapters() -> u32 {
+    3
+}
+fn default_context_settings_chars() -> u32 {
+    8000
+}
+fn default_context_memory_chars() -> u32 {
+    5000
+}
+fn default_context_search_hits() -> u32 {
+    16
+}
+fn default_context_entities() -> u32 {
+    14
+}
+fn default_context_hooks() -> u32 {
+    8
+}
+fn default_request_timeout_secs() -> u64 {
+    300
+}
+fn default_request_retries() -> u32 {
+    2
+}
+
+impl Default for LimitsConfig {
+    fn default() -> Self {
+        Self {
+            agent_max_tokens: default_agent_max_tokens(),
+            producer_max_tokens: default_producer_max_tokens(),
+            max_repairs: default_max_repairs(),
+            truncation_max_tokens: default_truncation_max_tokens(),
+            max_chapters_per_run: default_max_chapters_per_run(),
+            max_entities_per_expand: default_max_entities_per_expand(),
+            max_suggestions: default_max_suggestions(),
+            context_recent_chapters: default_context_recent_chapters(),
+            context_settings_chars: default_context_settings_chars(),
+            context_memory_chars: default_context_memory_chars(),
+            context_search_hits: default_context_search_hits(),
+            context_entities: default_context_entities(),
+            context_hooks: default_context_hooks(),
+            request_timeout_secs: default_request_timeout_secs(),
+            request_retries: default_request_retries(),
+        }
+    }
+}
+
 /// 单个 Agent 的用户配置。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -150,6 +270,9 @@ pub struct Settings {
     pub audit: AuditConfig,
     #[serde(default)]
     pub import: ImportConfig,
+    /// 全局上限与预算；旧配置缺这一段时用默认值补齐。
+    #[serde(default)]
+    pub limits: LimitsConfig,
     /// 按 task 键存放的 Agent 配置。用 map 而不是固定字段：以后加 Agent 不用改表结构。
     #[serde(default)]
     pub agents: BTreeMap<String, AgentConfig>,
@@ -178,6 +301,7 @@ impl Default for Settings {
                 hook_overdue_threshold: 8,
             },
             import: ImportConfig::default(),
+            limits: LimitsConfig::default(),
             agents: default_agents(),
         }
     }
@@ -234,12 +358,33 @@ impl Settings {
             }
         }
         // 已知 key 之外的条目保留（向前兼容用户手写的 task），不在这里清理。
-        self.import.max_output_tokens = self.import.max_output_tokens.clamp(512, 131_072);
-        self.import.batch_chapters = self.import.batch_chapters.clamp(1, 10);
-        self.import.max_settings_chars = self.import.max_settings_chars.clamp(5_000, 2_000_000);
-        self.import.max_files = self.import.max_files.clamp(10, 5_000);
-        self.import.max_file_mb = self.import.max_file_mb.clamp(1, 512);
-        self.import.max_split_files = self.import.max_split_files.clamp(1, 50);
+        self.import.max_output_tokens = self.import.max_output_tokens.clamp(512, 1_048_576);
+        self.import.batch_chapters = self.import.batch_chapters.clamp(1, 50);
+        self.import.max_settings_chars = self.import.max_settings_chars.clamp(5_000, 10_000_000);
+        self.import.max_files = self.import.max_files.clamp(1, 10_000);
+        self.import.max_file_mb = self.import.max_file_mb.clamp(1, 4_096);
+        self.import.max_split_files = self.import.max_split_files.clamp(1, 500);
+        // 生成与全局上限：只防「0 / 天文数字」这类明显写坏的值，不替用户省钱。
+        self.generation.chapter_words = self.generation.chapter_words.clamp(200, 100_000);
+        self.generation.rewrite_limit = self.generation.rewrite_limit.clamp(0, 50);
+        self.audit.hook_overdue_threshold = self.audit.hook_overdue_threshold.clamp(1, 500);
+        self.limits.agent_max_tokens = self.limits.agent_max_tokens.clamp(512, 1_048_576);
+        self.limits.producer_max_tokens = self.limits.producer_max_tokens.clamp(256, 1_048_576);
+        self.limits.max_repairs = self.limits.max_repairs.clamp(0, 16);
+        self.limits.truncation_max_tokens =
+            self.limits.truncation_max_tokens.clamp(1_024, 2_097_152);
+        self.limits.max_chapters_per_run = self.limits.max_chapters_per_run.clamp(1, 500);
+        self.limits.max_entities_per_expand = self.limits.max_entities_per_expand.clamp(1, 500);
+        self.limits.max_suggestions = self.limits.max_suggestions.clamp(1, 20);
+        self.limits.context_recent_chapters = self.limits.context_recent_chapters.clamp(0, 500);
+        self.limits.context_settings_chars =
+            self.limits.context_settings_chars.clamp(1_000, 10_000_000);
+        self.limits.context_memory_chars = self.limits.context_memory_chars.clamp(1_000, 10_000_000);
+        self.limits.context_search_hits = self.limits.context_search_hits.clamp(1, 2_000);
+        self.limits.context_entities = self.limits.context_entities.clamp(1, 2_000);
+        self.limits.context_hooks = self.limits.context_hooks.clamp(1, 2_000);
+        self.limits.request_timeout_secs = self.limits.request_timeout_secs.clamp(10, 7_200);
+        self.limits.request_retries = self.limits.request_retries.clamp(0, 20);
         // 导入思考强度：迁移旧配置里的空串（旧版本允许存 ""），并统一大小写。
         // 空串 → `medium`（保证一导入就能看到 reasoning）；
         // `auto` → 保留，表示跟随各 Agent 自己的设置；其余非法值 → `medium`。

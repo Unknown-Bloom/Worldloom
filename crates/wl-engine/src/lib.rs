@@ -17,7 +17,7 @@ pub mod thoughts;
 
 pub use engine::{
     audit_latest, namespace_issues, run, AuditReportLite, Autonomy, EngineDeps, EngineError,
-    RunOptions, RunReport,
+    EngineLimits, RunOptions, RunReport,
 };
 pub use events::{EngineEvent, EventSink, NoopSink};
 pub use expand::{expand_world, merge_expansion, ExpandOptions, ExpandReport};

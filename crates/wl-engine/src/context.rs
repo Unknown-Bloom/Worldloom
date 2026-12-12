@@ -23,6 +23,12 @@ pub struct ContextRequest<'a> {
     pub recent: usize,
     pub settings_budget: usize,
     pub memory_budget: usize,
+    /// 检索候选实体数。
+    pub search_hits: usize,
+    /// 最终注入的实体数。
+    pub entities: usize,
+    /// 注入的未收伏笔数。
+    pub hooks: usize,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -49,7 +55,7 @@ pub fn build(req: &ContextRequest<'_>) -> ContextBundle {
         })
         .collect();
     let index = Bm25Index::build(docs);
-    let hits = index.search(req.query, 16);
+    let hits = index.search(req.query, req.search_hits.max(1));
 
     let edges: Vec<(String, String)> = state
         .relations
@@ -66,7 +72,7 @@ pub fn build(req: &ContextRequest<'_>) -> ContextBundle {
 
     let mut ranked: Vec<(String, f64)> = scores.into_iter().collect();
     ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    ranked.truncate(14);
+    ranked.truncate(req.entities.max(1));
     let selected: HashSet<String> = ranked.iter().map(|(id, _)| id.clone()).collect();
 
     let mut entity_ids: Vec<String> = ranked.into_iter().map(|(id, _)| id).collect();
@@ -179,7 +185,7 @@ pub fn build(req: &ContextRequest<'_>) -> ContextBundle {
                     | wl_core::HookStatus::Deferred
             )
         })
-        .take(8)
+        .take(req.hooks.max(1))
         .collect();
     hooks.sort_by_key(|h| h.id.clone());
     for h in hooks {

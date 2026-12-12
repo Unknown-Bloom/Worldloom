@@ -250,6 +250,8 @@ async fn demo(out: PathBuf, chapters: u32) -> Result<()> {
             settings_text: SETTINGS_DOC.into(),
             budget_cny: 0.0,
             max_output_tokens: 8192,
+            max_repairs: 2,
+            max_tokens_ceiling: 16_384,
             batch_chapters: 3,
             checkpoint_path: None,
             show_thinking: true,
@@ -297,6 +299,7 @@ async fn demo(out: PathBuf, chapters: u32) -> Result<()> {
             budget_cny: 0.0,
             guidance: "继续写林昭在第七层发现名字之后的处境".into(),
             producer_review: true,
+            limits: wl_engine::EngineLimits::default(),
         },
     )
     .await
@@ -398,6 +401,8 @@ async fn import_file(
             settings_text,
             budget_cny: 0.0,
             max_output_tokens: 8192,
+            max_repairs: 2,
+            max_tokens_ceiling: 16_384,
             batch_chapters: 3,
             checkpoint_path: None,
             show_thinking: true,
@@ -442,6 +447,7 @@ async fn generate(db_path: &Path, world_id: &str, chapters: u32) -> Result<()> {
             budget_cny: 0.0,
             guidance: String::new(),
             producer_review: true,
+            limits: wl_engine::EngineLimits::default(),
         },
     )
     .await?;

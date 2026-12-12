@@ -91,6 +91,11 @@ fn hook_seed() -> Value {
 
 /// Producer：控制台对话。
 pub fn producer() -> Value {
+    producer_with(4)
+}
+
+/// Producer：控制台对话；`max_suggestions` 由设置页的上限决定。
+pub fn producer_with(max_suggestions: usize) -> Value {
     json!({
         "type": "object",
         "required": ["reply", "suggestions"],
@@ -102,7 +107,7 @@ pub fn producer() -> Value {
             },
             "suggestions": {
                 "type": "array",
-                "maxItems": 4,
+                "maxItems": max_suggestions.max(1),
                 "items": {
                     "type": "object",
                     "required": ["kind", "label", "detail"],
@@ -153,12 +158,21 @@ pub fn producer_review() -> Value {
 
 /// Worldsmith：按用户方向扩充设定。
 pub fn worldsmith() -> Value {
+    worldsmith_with(6)
+}
+
+/// Worldsmith：`max_entities` 由设置页的上限决定。
+pub fn worldsmith_with(max_entities: usize) -> Value {
     json!({
         "type": "object",
         "required": ["summary", "entities"],
         "properties": {
             "summary": {"type": "string"},
-            "entities": {"type": "array", "items": entity_seed(), "maxItems": 6},
+            "entities": {
+                "type": "array",
+                "items": entity_seed(),
+                "maxItems": max_entities.max(1)
+            },
             "relations": {"type": "array", "items": relation_seed()},
             "facts": {"type": "array", "items": fact_seed()},
             "hooks": {"type": "array", "items": hook_seed()}

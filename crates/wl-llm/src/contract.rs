@@ -416,6 +416,9 @@ pub struct JsonRequest {
     pub schema: serde_json::Value,
     /// 首次失败后最多允许的修复次数（默认 [`DEFAULT_MAX_REPAIRS`]）。
     pub max_repairs: u32,
+    /// 输出被截断时，预算最多抬到多少 token（默认 16384）。
+    /// 用户可以在设置里调高；0 表示不额外抬高。
+    pub max_tokens_ceiling: u32,
 }
 
 impl JsonRequest {
@@ -425,6 +428,7 @@ impl JsonRequest {
             completion,
             schema,
             max_repairs: DEFAULT_MAX_REPAIRS,
+            max_tokens_ceiling: 16_384,
         }
     }
 }
@@ -529,10 +533,12 @@ pub async fn complete_json_streaming(
                     if truncated {
                         // 截断时继续把半截 JSON 放回上下文只会让它更容易再截断。
                         // 压缩上一条输出、抬高预算，并要求减少条目先保证完整。
+                        // 上限由调用方给：愿意花钱的用户可以把天花板调得更高。
+                        let ceiling = req.max_tokens_ceiling.max(completion.max_tokens);
                         completion.max_tokens = completion
                             .max_tokens
                             .saturating_mul(2)
-                            .min(16_384);
+                            .min(ceiling);
                         completion.messages.push(Message::new(
                             Role::Assistant,
                             truncate_chars(&response.text, 1_200),

@@ -88,6 +88,10 @@ pub struct AgentCtx<'a> {
     pub temperature: f32,
     /// 单次最大生成 token。
     pub max_tokens: u32,
+    /// 结构化输出自愈（回灌重试）次数。
+    pub max_repairs: u32,
+    /// 输出被截断时，预算最多抬到多少 token。
+    pub max_tokens_ceiling: u32,
     /// 每个 Agent 的思考强度与提示词覆盖。
     pub profiles: AgentProfiles,
     /// 流式思考观察者。
@@ -103,6 +107,8 @@ impl<'a> AgentCtx<'a> {
             model,
             temperature: 0.7,
             max_tokens: 4096,
+            max_repairs: wl_llm::contract::DEFAULT_MAX_REPAIRS,
+            max_tokens_ceiling: 16_384,
             profiles: AgentProfiles::new(),
             observer: None,
             traces: Arc::new(Mutex::new(Vec::new())),
@@ -275,7 +281,9 @@ impl<'a> AgentCtx<'a> {
             seed: None,
             thinking,
         };
-        let req = JsonRequest::new(completion, schema);
+        let mut req = JsonRequest::new(completion, schema);
+        req.max_repairs = self.max_repairs;
+        req.max_tokens_ceiling = self.max_tokens_ceiling;
 
         let started = Instant::now();
         let observer = self.observer.clone();

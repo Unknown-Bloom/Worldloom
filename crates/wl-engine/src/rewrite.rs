@@ -9,7 +9,7 @@ use wl_agents::{Beat, Outcome, OutcomeEvent};
 use wl_core::{Chapter, Issue};
 
 use crate::context::{build as build_context, ContextRequest};
-use crate::engine::{EngineDeps, EngineError};
+use crate::engine::{EngineDeps, EngineError, EngineLimits};
 use crate::events::EngineEvent;
 
 pub struct RewriteOptions {
@@ -20,6 +20,8 @@ pub struct RewriteOptions {
     pub guidance: String,
     /// 0 表示沿用原章节字数。
     pub target_words: u32,
+    /// 输出、自愈与上下文上限。
+    pub limits: EngineLimits,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -69,9 +71,12 @@ pub async fn rewrite_chapter(
         query: &query,
         cast: &cast,
         style_sample: &style,
-        recent: 3,
-        settings_budget: 8000,
-        memory_budget: 5000,
+        recent: opts.limits.context_recent,
+        settings_budget: opts.limits.context_settings,
+        memory_budget: opts.limits.context_memory,
+        search_hits: opts.limits.context_search_hits,
+        entities: opts.limits.context_entities,
+        hooks: opts.limits.context_hooks,
     });
 
     let outcome = Outcome {
@@ -108,6 +113,7 @@ pub async fn rewrite_chapter(
         ctx = ctx.with_observer(observer.clone());
     }
     ctx.temperature = deps.temperature;
+    opts.limits.apply(&mut ctx);
     let target_words = if opts.target_words > 0 {
         opts.target_words
     } else {

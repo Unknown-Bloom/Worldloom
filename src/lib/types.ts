@@ -228,6 +228,40 @@ export interface AuditConfig {
   hookOverdueThreshold: number;
 }
 
+/** 全局上限与预算。默认值保守，但都可以按钱包和机器能力调高。 */
+export interface LimitsConfig {
+  /** 写作链单次输出的 token 上限。 */
+  agentMaxTokens: number;
+  /** 产品经理单轮回复的 token 上限。 */
+  producerMaxTokens: number;
+  /** 结构化输出自愈次数。 */
+  maxRepairs: number;
+  /** 输出被截断时，预算最多抬到多少 token。 */
+  truncationMaxTokens: number;
+  /** 一次派活最多连写几章。 */
+  maxChaptersPerRun: number;
+  /** 一次设定扩充最多新增几个实体。 */
+  maxEntitiesPerExpand: number;
+  /** 产品经理一轮最多给几条建议。 */
+  maxSuggestions: number;
+  /** 上下文里带最近几章摘要。 */
+  contextRecentChapters: number;
+  /** 设定上下文最多多少字。 */
+  contextSettingsChars: number;
+  /** 记忆上下文最多多少字。 */
+  contextMemoryChars: number;
+  /** 检索候选实体数。 */
+  contextSearchHits: number;
+  /** 最终注入的实体数。 */
+  contextEntities: number;
+  /** 注入的未收伏笔数。 */
+  contextHooks: number;
+  /** 单次模型请求超时（秒）。 */
+  requestTimeoutSecs: number;
+  /** 网络/限流失败后的重试次数。 */
+  requestRetries: number;
+}
+
 export interface ImportConfig {
   /** 单次 Agent 调用的输出 token 上限。角色卡很长时可以调高。 */
   maxOutputTokens: number;
@@ -252,6 +286,8 @@ export interface Settings {
   generation: GenerationConfig;
   audit: AuditConfig;
   import: ImportConfig;
+  /** 全局上限与预算。 */
+  limits: LimitsConfig;
   /** 按 Agent key 存放的思考强度与自定义提示词。 */
   agents: Record<string, AgentSetting>;
 }

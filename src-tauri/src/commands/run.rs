@@ -79,6 +79,7 @@ pub async fn audit_run(
     let job = job_id.clone();
     let target_words = settings.generation.chapter_words as usize;
     let show_thinking = settings.generation.show_thinking;
+    let limits = settings.limits.clone();
 
     tauri::async_runtime::spawn(async move {
         let _guard = crate::jobs::JobGuard::new(&jobs, &job);
@@ -94,9 +95,12 @@ pub async fn audit_run(
             cost_cny: 0.0,
         });
         let relay = Arc::new(wl_engine::ThoughtRelay::new(sink.clone(), show_thinking));
-        let ctx = wl_agents::AgentCtx::new(provider.as_ref(), &model)
+        let mut ctx = wl_agents::AgentCtx::new(provider.as_ref(), &model)
             .with_profiles(agents)
             .with_observer(relay.clone());
+        ctx.max_tokens = limits.agent_max_tokens;
+        ctx.max_repairs = limits.max_repairs;
+        ctx.max_tokens_ceiling = limits.truncation_max_tokens;
         let lint = wl_text::LintConfig {
             target_words,
             ..Default::default()
@@ -219,6 +223,7 @@ pub async fn world_expand(
         wl_engine::ExpandOptions {
             world_id,
             instruction,
+            limits: crate::commands::dispatch::engine_limits(&settings),
         },
     )
     .await;

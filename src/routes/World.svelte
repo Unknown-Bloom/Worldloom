@@ -30,6 +30,7 @@
   import Empty from '../lib/components/Empty.svelte';
   import Badge from '../lib/components/Badge.svelte';
   import Icon from '../lib/components/Icon.svelte';
+  import BackupSheet from '../lib/components/BackupSheet.svelte';
 
   interface Props {
     worldId: string;
@@ -49,6 +50,10 @@
   let selected = $state<Entity | null>(null);
   let relationCenter = $state('');
   let hookThreshold = $state(8);
+  let exporting = $state(false);
+  let exportOpen = $state(false);
+  let exportJson = $state('');
+  let exportName = $state('');
   let edgeCount = $derived(relations.length);
   const displayTags = $derived(
     world ? world.tags.filter((tag) => tag !== world?.genre).slice(0, 4) : []
@@ -118,6 +123,22 @@
 
   function openReader(idx = 1): void {
     navigate(`/world/${worldId}/chapter/${Math.max(1, idx)}`);
+  }
+
+  async function exportWorld(): Promise<void> {
+    if (exporting || !world) return;
+    exporting = true;
+    try {
+      const bundle = await invoke<unknown>('world_export', { worldId });
+      exportJson = JSON.stringify(bundle, null, 2);
+      const stamp = new Date().toISOString().slice(0, 10);
+      exportName = `${world.title || 'worldloom'}-${stamp}.worldloom.json`;
+      exportOpen = true;
+    } catch (error) {
+      toast(`导出失败：${errorText(error)}`, 'error');
+    } finally {
+      exporting = false;
+    }
   }
 </script>
 
@@ -191,6 +212,10 @@
       <button class="btn btn-sm" type="button" onclick={() => navigate(`/import/${worldId}`)}>
         <Icon name="upload" size={14} />
         增量导入
+      </button>
+      <button class="btn btn-sm" type="button" disabled={exporting} onclick={exportWorld}>
+        <Icon name="download" size={14} />
+        {exporting ? '正在打包' : '导出世界'}
       </button>
       <span class="spacer"></span>
       <span class="hint">{edgeCount} 条关系线</span>
@@ -272,6 +297,14 @@
   {/snippet}
 </Sheet>
 
+<BackupSheet
+  open={exportOpen}
+  title="导出世界"
+  filename={exportName}
+  json={exportJson}
+  onclose={() => (exportOpen = false)}
+/>
+
 <style>
   .alert-dot {
     width: 6px;
@@ -347,6 +380,7 @@
   .world-actions {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 8px;
     margin-bottom: 16px;
   }

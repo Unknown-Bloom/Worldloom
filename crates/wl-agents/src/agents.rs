@@ -152,6 +152,7 @@ pub async fn producer(
     active_tasks: &[String],
     selection: Option<&ProducerSuggestion>,
     message: &str,
+    max_suggestions: usize,
 ) -> Result<ProducerOutput, AgentError> {
     let mut brief = String::new();
     let tags = if world.tags.is_empty() {
@@ -293,13 +294,15 @@ pub async fn producer(
         );
     }
 
-    let user =
-        format!("{brief}\n【用户这次说】\n{message}\n\n请以产品经理的身份回复，并给出下一步选项。");
+    let user = format!(
+        "{brief}\n【本轮建议上限】{}\n\n【用户这次说】\n{message}\n\n请以产品经理的身份回复，并给出下一步选项。",
+        max_suggestions.max(1)
+    );
     ctx.json(
         "producer",
         &prompts::system("producer"),
         &user,
-        schema::producer(),
+        schema::producer_with(max_suggestions),
     )
     .await
 }
@@ -418,17 +421,20 @@ pub async fn worldsmith(
     world: &World,
     state: &WorldState,
     instruction: &str,
+    max_entities: usize,
 ) -> Result<WorldExtendOutput, AgentError> {
     let mut user = format!(
         "【作品】《{}》\n一句话设定：{}\n类型：{}｜基调：{}\n\n\
          【现有世界】\n{}\n\n【用户想扩充的方向】\n{}\n\n\
+         【本次上限】最多 {} 个新实体；其余条目按提示词里的默认上限。\n\n\
          只提交新增的实体、关系、事实与伏笔；不要重复已有条目，不要改现有 canon。",
         world.title,
         world.premise.trim(),
         world.genre.trim(),
         world.tone.trim(),
         render_state(state),
-        instruction.trim()
+        instruction.trim(),
+        max_entities.max(1)
     );
     if !world.canon_rules.is_empty() {
         user.push_str("\n\n【世界铁律（不可改）】\n- ");
@@ -438,7 +444,7 @@ pub async fn worldsmith(
         "worldsmith",
         &prompts::system("worldsmith"),
         &user,
-        schema::worldsmith(),
+        schema::worldsmith_with(max_entities),
     )
     .await
 }

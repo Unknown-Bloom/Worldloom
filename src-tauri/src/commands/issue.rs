@@ -166,6 +166,7 @@ pub async fn issue_rewrite(
             issue_id: id,
             guidance: guidance.unwrap_or_default(),
             target_words: settings.generation.chapter_words,
+            limits: crate::commands::dispatch::engine_limits(&settings),
         },
     )
     .await;

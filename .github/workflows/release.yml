@@ -1,0 +1,62 @@
+name: release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  desktop-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+          key: release
+
+      # src-tauri 是工作区成员，release 构建同样需要 GTK/WebKit 开发库。
+      - name: Install Tauri system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf
+
+      - run: pnpm install --frozen-lockfile
+
+      # tauri::generate_context! 在编译期读取 frontendDist，dist 必须先存在。
+      - run: pnpm build
+
+      - name: Build release binaries
+        run: cargo build --release --workspace --locked
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: worldloom-release-linux
+          path: |
+            target/release/worldloom-app
+            target/release/wl
+          if-no-files-found: error

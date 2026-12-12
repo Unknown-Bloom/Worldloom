@@ -134,6 +134,119 @@ function requireWorld(worldId: string): WorldDetail {
   return detail;
 }
 
+/** 建一座空世界并把所有内存表挂好；新建与导入共用。 */
+function createDemoWorld(input: {
+  title: string;
+  premise: string;
+  genre: string;
+  tags: string[];
+  tone: string;
+  entryMode: 'scratch' | 'import';
+}): World {
+  const s = db();
+  const id = uid('w');
+  const nowIso = new Date().toISOString();
+  const world: World = {
+    id,
+    title: input.title,
+    premise: input.premise,
+    genre: input.genre || '未分类',
+    tags: input.tags,
+    tone: input.tone || '未定',
+    entryMode: input.entryMode,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    chapterCount: 0,
+    entityCount: 0,
+    openIssueCount: 0
+  };
+  s.worlds.unshift(world);
+  s.details[id] = {
+    ...world,
+    canonRules: '',
+    styleSample: '',
+    stats: { entities: 0, facts: 0, hooks: 0, chapters: 0, issues: 0, words: 0, costCny: 0 }
+  };
+  s.entities[id] = [];
+  s.facts[id] = [];
+  s.hooks[id] = [];
+  s.relations[id] = [];
+  s.chapters[id] = [];
+  s.issues[id] = [];
+  s.pm[id] = [];
+  s.logs[id] = [];
+  s.beats[id] = {
+    idx: 1,
+    goal: '建立第一拍：让主角在开场十分钟内遇上无法回避的麻烦。',
+    tension: '中',
+    focus: [],
+    note: '从零孵化，Showrunner 尚未开跑。'
+  };
+  s.style[id] = {
+    baselineLabel: '尚无基线',
+    currentLabel: '尚无样本',
+    metrics: [],
+    drift: [{ label: '等待第一批正文', note: '写完 3 章后自动生成文风基线。', level: 'stable' }]
+  };
+  return world;
+}
+
+/** 演示模式的导出：字段形状与 Rust 端备份保持一致，方便对照。 */
+function demoBackup(world: World): Record<string, unknown> {
+  const s = db();
+  const chapters = (s.chapters[world.id] ?? []).map((chapter) => ({
+    id: chapter.id,
+    world_id: world.id,
+    idx: chapter.idx,
+    title: chapter.title,
+    outline: {},
+    body_md: chapter.bodyMd ?? '',
+    word_count: chapter.wordCount,
+    content_hash: '',
+    status: 'final',
+    origin: 'generated',
+    created_at: chapter.updatedAt
+  }));
+  return {
+    world: {
+      id: world.id,
+      title: world.title,
+      premise: world.premise,
+      genre: world.genre,
+      tags: world.tags,
+      tone: world.tone,
+      entry_mode: world.entryMode === 'import' ? 'import' : 'scratch',
+      canon_rules: [],
+      config: {},
+      created_at: world.createdAt
+    },
+    state: {
+      world_id: world.id,
+      last_applied_chapter: world.chapterCount,
+      entities: [],
+      relations: [],
+      facts: [],
+      hooks: [],
+      summaries: [],
+      setting_changes: []
+    },
+    chapters,
+    issues: [],
+    pmMessages: [],
+    style: null,
+    runs: []
+  };
+}
+
+function backupFile(worlds: Record<string, unknown>[]): Record<string, unknown> {
+  return {
+    format: 'worldloom.backup',
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    worlds
+  };
+}
+
 /* ------------------------------------------------------------------ */
 /* 导入预览                                                            */
 /* ------------------------------------------------------------------ */
@@ -528,56 +641,75 @@ export async function demoInvoke(cmd: string, raw: Record<string, unknown>): Pro
 
     case 'world_create': {
       const title = String(args.title ?? '未命名世界').trim() || '未命名世界';
-      const premise = String(args.premise ?? '');
-      const genre = String(args.genre ?? '未分类') || '未分类';
-      const tags = Array.isArray(args.tags) ? (args.tags as string[]) : [];
-      const tone = String(args.tone ?? '未定') || '未定';
-      const entryMode = args.entryMode === 'import' ? 'import' : 'scratch';
-      const id = uid('w');
-      const nowIso = new Date().toISOString();
-      const world: World = {
-        id,
-        title,
-        premise,
-        genre,
-        tags,
-        tone,
-        entryMode,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-        chapterCount: 0,
-        entityCount: 0,
-        openIssueCount: 0
-      };
-      s.worlds.unshift(world);
-      s.details[id] = {
-        ...world,
-        canonRules: '',
-        styleSample: '',
-        stats: { entities: 0, facts: 0, hooks: 0, chapters: 0, issues: 0, words: 0, costCny: 0 }
-      };
-      s.entities[id] = [];
-      s.facts[id] = [];
-      s.hooks[id] = [];
-      s.relations[id] = [];
-      s.chapters[id] = [];
-      s.issues[id] = [];
-      s.pm[id] = [];
-      s.logs[id] = [];
-      s.beats[id] = {
-        idx: 1,
-        goal: '建立第一拍：让主角在开场十分钟内遇上无法回避的麻烦。',
-        tension: '中',
-        focus: [],
-        note: '从零孵化，Showrunner 尚未开跑。'
-      };
-      s.style[id] = {
-        baselineLabel: '尚无基线',
-        currentLabel: '尚无样本',
-        metrics: [],
-        drift: [{ label: '等待第一批正文', note: '写完 3 章后自动生成文风基线。', level: 'stable' }]
-      };
-      return clone(world);
+      return clone(
+        createDemoWorld({
+          title,
+          premise: String(args.premise ?? ''),
+          genre: String(args.genre ?? '未分类') || '未分类',
+          tags: Array.isArray(args.tags) ? (args.tags as string[]) : [],
+          tone: String(args.tone ?? '未定') || '未定',
+          entryMode: args.entryMode === 'import' ? 'import' : 'scratch'
+        })
+      );
+    }
+
+    case 'world_export': {
+      const world = requireWorld(String(args.worldId));
+      return backupFile([demoBackup(world)]);
+    }
+
+    case 'world_export_all':
+      return backupFile(s.worlds.map(demoBackup));
+
+    case 'world_import': {
+      const file = (args.bundle ?? {}) as { worlds?: unknown[] };
+      const list = Array.isArray(file.worlds) ? file.worlds : [];
+      if (list.length === 0) throw new Error('这份备份里没有世界');
+      const created: World[] = [];
+      for (const item of list) {
+        const entry = item as { world?: Record<string, unknown>; chapters?: unknown[] };
+        const src = entry.world ?? {};
+        const world = createDemoWorld({
+          title: String(src.title ?? '导入的世界').trim() || '导入的世界',
+          premise: String(src.premise ?? ''),
+          genre: String(src.genre ?? '未分类') || '未分类',
+          tags: Array.isArray(src.tags) ? (src.tags as string[]) : [],
+          tone: String(src.tone ?? '未定') || '未定',
+          entryMode: src.entry_mode === 'import' ? 'import' : 'scratch'
+        });
+        const chapters = (Array.isArray(entry.chapters) ? entry.chapters : []) as Record<
+          string,
+          unknown
+        >[];
+        if (chapters.length > 0) {
+          const mapped: Chapter[] = chapters.map((chapter, i) => {
+            const idx = Number(chapter.idx ?? i + 1);
+            return {
+              id: `${world.id}-ch-${idx}`,
+              worldId: world.id,
+              idx,
+              title: String(chapter.title ?? `第 ${idx} 章`),
+              wordCount: Number(chapter.word_count ?? 0),
+              status: 'final',
+              updatedAt: String(chapter.created_at ?? new Date().toISOString()),
+              bodyMd: String(chapter.body_md ?? '')
+            };
+          });
+          const words = mapped.reduce((sum, chapter) => sum + chapter.wordCount, 0);
+          const nowIso = new Date().toISOString();
+          world.chapterCount = mapped.length;
+          world.updatedAt = nowIso;
+          s.chapters[world.id] = mapped;
+          s.details[world.id] = {
+            ...s.details[world.id],
+            chapterCount: mapped.length,
+            updatedAt: nowIso,
+            stats: { ...s.details[world.id].stats, chapters: mapped.length, words }
+          };
+        }
+        created.push(world);
+      }
+      return created;
     }
 
     case 'world_get':
@@ -1196,6 +1328,7 @@ export async function demoInvoke(cmd: string, raw: Record<string, unknown>): Pro
         generation: { ...s.settings.generation, ...(patch.generation ?? {}) },
         audit: { ...s.settings.audit, ...(patch.audit ?? {}) },
         import: { ...s.settings.import, ...(patch.import ?? {}) },
+        limits: { ...s.settings.limits, ...(patch.limits ?? {}) },
         agents: { ...s.settings.agents, ...(patch.agents ?? {}) }
       };
       return clone(s.settings);

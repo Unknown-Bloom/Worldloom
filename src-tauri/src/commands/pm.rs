@@ -92,7 +92,9 @@ pub async fn pm_chat(
         .with_profiles(settings.profiles())
         .with_observer(relay.clone());
     ctx.temperature = 0.6;
-    ctx.max_tokens = 2048;
+    ctx.max_tokens = settings.limits.producer_max_tokens.max(256);
+    ctx.max_repairs = settings.limits.max_repairs;
+    ctx.max_tokens_ceiling = settings.limits.truncation_max_tokens;
 
     let mut out = wl_agents::producer(
         &ctx,
@@ -103,6 +105,7 @@ pub async fn pm_chat(
         &active_tasks,
         selected.as_ref(),
         &message,
+        settings.limits.max_suggestions as usize,
     )
     .await
     .map_err(|e| AppError::new("producer", "产品经理没有接上话").with_detail(e.to_string()))?;
@@ -112,7 +115,11 @@ pub async fn pm_chat(
     let busy = dispatch::busy_jobs(&state.jobs, &world_id);
 
     // 先把类型与接单人归一化：模型写错 kind 也不会让任务掉在地上。
-    delegate::normalize_suggestions(&mut out.suggestions, &message);
+    delegate::normalize_suggestions_with(
+        &mut out.suggestions,
+        &message,
+        settings.limits.max_chapters_per_run,
+    );
 
     // 派不派、派哪条，由产品经理的 decision 决定；
     // 用户点选建议只是把选择权交回给它，不再由前端直接开工。
@@ -180,6 +187,7 @@ pub async fn pm_chat(
             suggestion.clone(),
             &message,
             autonomy_mode.clone(),
+            settings.limits.max_chapters_per_run,
         ) {
             Ok(outcome) => {
                 if let Some(index) = index {

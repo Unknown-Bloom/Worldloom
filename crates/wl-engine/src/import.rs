@@ -37,6 +37,10 @@ pub struct ImportOptions {
     pub budget_cny: f64,
     /// 单次模型调用的输出上限（token），由设置页控制。
     pub max_output_tokens: u32,
+    /// 结构化输出自愈次数，由设置页控制。
+    pub max_repairs: u32,
+    /// 输出被截断时，预算最多抬到多少 token。
+    pub max_tokens_ceiling: u32,
     /// 抽取时每批章节数，由设置页控制。
     pub batch_chapters: usize,
     /// 断点文件路径；`None` 表示不持久化（CLI / 测试）。
@@ -253,6 +257,8 @@ pub async fn run_import(
         .with_profiles(deps.agents.clone())
         .with_observer(observer.clone());
     ctx.max_tokens = opts.max_output_tokens.max(512);
+    ctx.max_repairs = opts.max_repairs;
+    ctx.max_tokens_ceiling = opts.max_tokens_ceiling;
     ctx.temperature = deps.temperature;
     let mut cost = 0.0f64;
     let mut degraded = 0usize;

@@ -258,6 +258,15 @@ fn best_kind(s: &ProducerSuggestion, message: &str, raw: Option<TaskKind>) -> (T
 /// 3. 修正常见的参数错位（改设定把内容写进 guidance、续写把章数写进 instruction）；
 /// 4. 清掉不可能执行的任务上的 `auto`，避免界面显示「已派出」但什么都没发生。
 pub fn normalize_suggestion(s: &mut ProducerSuggestion, message: &str) -> TaskKind {
+    normalize_suggestion_with(s, message, 5)
+}
+
+/// 与 [`normalize_suggestion`] 相同，但连写章数的上限由设置决定。
+pub fn normalize_suggestion_with(
+    s: &mut ProducerSuggestion,
+    message: &str,
+    max_chapters: u32,
+) -> TaskKind {
     if !s.params.is_object() {
         s.params = json!({});
     }
@@ -327,7 +336,7 @@ pub fn normalize_suggestion(s: &mut ProducerSuggestion, message: &str) -> TaskKi
             let chapters = param_num(&s.params, "chapters")
                 .unwrap_or(1.0)
                 .round()
-                .clamp(1.0, 5.0) as u64;
+                .clamp(1.0, max_chapters.max(1) as f64) as u64;
             let guidance = param_str(&s.params, "guidance")
                 .map(str::to_string)
                 .or_else(|| non_empty(&s.detail));
@@ -362,9 +371,18 @@ pub fn normalize_suggestions(
     suggestions: &mut [ProducerSuggestion],
     message: &str,
 ) -> Vec<TaskKind> {
+    normalize_suggestions_with(suggestions, message, 5)
+}
+
+/// 与 [`normalize_suggestions`] 相同，但连写章数的上限由设置决定。
+pub fn normalize_suggestions_with(
+    suggestions: &mut [ProducerSuggestion],
+    message: &str,
+    max_chapters: u32,
+) -> Vec<TaskKind> {
     suggestions
         .iter_mut()
-        .map(|s| normalize_suggestion(s, message))
+        .map(|s| normalize_suggestion_with(s, message, max_chapters))
         .collect()
 }
 

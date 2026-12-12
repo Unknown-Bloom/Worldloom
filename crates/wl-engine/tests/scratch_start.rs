@@ -66,6 +66,7 @@ async fn run_once(
             budget_cny: 0.0,
             guidance: String::new(),
             producer_review: false,
+            limits: Default::default(),
         },
     )
     .await
@@ -132,6 +133,7 @@ async fn producer_review_block_prevents_saving() {
             budget_cny: 0.0,
             guidance: String::new(),
             producer_review: true,
+            limits: Default::default(),
         },
     )
     .await

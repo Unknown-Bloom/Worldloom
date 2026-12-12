@@ -76,6 +76,7 @@ async fn expansion_retries_with_a_smaller_ask_after_repair_exhausted() {
         ExpandOptions {
             world_id: world.id.clone(),
             instruction: "补一座钟楼".into(),
+            limits: Default::default(),
         },
     )
     .await

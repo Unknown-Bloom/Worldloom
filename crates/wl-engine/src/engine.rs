@@ -41,6 +41,59 @@ pub enum Autonomy {
     Auto,
 }
 
+/// 生成链路的可调上限。
+///
+/// 默认值与旧行为一致；设置页把「不差钱」的选项交给用户，而不是写死在代码里。
+#[derive(Debug, Clone, Copy)]
+pub struct EngineLimits {
+    /// 单次 Agent 输出的 token 上限。
+    pub max_output_tokens: u32,
+    /// 结构化输出自愈次数。
+    pub max_repairs: u32,
+    /// 截断后允许抬到的 token 上限。
+    pub max_tokens_ceiling: u32,
+    /// 一次设定扩充最多几个新实体。
+    pub max_entities_per_expand: usize,
+    /// 上下文带最近几章摘要。
+    pub context_recent: usize,
+    /// 设定上下文最多多少字。
+    pub context_settings: usize,
+    /// 记忆上下文最多多少字。
+    pub context_memory: usize,
+    /// 检索候选实体数。
+    pub context_search_hits: usize,
+    /// 最终注入的实体数。
+    pub context_entities: usize,
+    /// 注入的未收伏笔数。
+    pub context_hooks: usize,
+}
+
+impl Default for EngineLimits {
+    fn default() -> Self {
+        Self {
+            max_output_tokens: 8192,
+            max_repairs: 2,
+            max_tokens_ceiling: 16_384,
+            max_entities_per_expand: 6,
+            context_recent: 3,
+            context_settings: 8000,
+            context_memory: 5000,
+            context_search_hits: 16,
+            context_entities: 14,
+            context_hooks: 8,
+        }
+    }
+}
+
+impl EngineLimits {
+    /// 应用到 Agent 上下文（输出预算、自愈次数、截断上限）。
+    pub fn apply(&self, ctx: &mut wl_agents::AgentCtx<'_>) {
+        ctx.max_tokens = self.max_output_tokens.max(1);
+        ctx.max_repairs = self.max_repairs;
+        ctx.max_tokens_ceiling = self.max_tokens_ceiling;
+    }
+}
+
 pub struct RunOptions {
     pub world_id: String,
     pub chapters: u32,
@@ -53,6 +106,8 @@ pub struct RunOptions {
     pub guidance: String,
     /// 协作完成后是否让产品经理做最后一道产品终审。
     pub producer_review: bool,
+    /// 输出、自愈、上下文等上限。
+    pub limits: EngineLimits,
 }
 
 #[derive(Debug)]
@@ -86,12 +141,13 @@ struct Ticker<'a, 'b> {
 }
 
 impl<'a, 'b> Ticker<'a, 'b> {
-    fn new(deps: &'a EngineDeps<'b>, world_id: String) -> Self {
+    fn new(deps: &'a EngineDeps<'b>, world_id: String, limits: EngineLimits) -> Self {
         let mut ctx = AgentCtx::new(deps.provider, deps.model).with_profiles(deps.agents.clone());
         if let Some(observer) = &deps.observer {
             ctx = ctx.with_observer(observer.clone());
         }
         ctx.temperature = deps.temperature;
+        limits.apply(&mut ctx);
         Self {
             deps,
             ctx,
@@ -276,7 +332,7 @@ pub async fn run(deps: EngineDeps<'_>, opts: RunOptions) -> Result<RunReport, En
         .get_world(&opts.world_id)?
         .ok_or_else(|| EngineError::WorldNotFound(opts.world_id.clone()))?;
     let mut state = deps.db.load_state(&opts.world_id)?;
-    let mut ticker = Ticker::new(&deps, opts.world_id.clone()).with_budget(opts.budget_cny);
+    let mut ticker = Ticker::new(&deps, opts.world_id.clone(), opts.limits).with_budget(opts.budget_cny);
     // 从零开始的世界：第一次跑之前先把骨架造出来。
     seed_scratch_world(&mut ticker, &mut state, &world, &opts.guidance).await?;
 
@@ -441,9 +497,12 @@ pub async fn run(deps: EngineDeps<'_>, opts: RunOptions) -> Result<RunReport, En
             query: &query,
             cast: &cast,
             style_sample: &style_sample,
-            recent: 3,
-            settings_budget: 8000,
-            memory_budget: 5000,
+            recent: opts.limits.context_recent,
+            settings_budget: opts.limits.context_settings,
+            memory_budget: opts.limits.context_memory,
+            search_hits: opts.limits.context_search_hits,
+            entities: opts.limits.context_entities,
+            hooks: opts.limits.context_hooks,
         });
 
         deps.sink.emit(EngineEvent::Progress {

@@ -1537,6 +1537,23 @@ export function createDemoState(): DemoState {
         showThinking: true,
         thinking: 'medium'
       },
+      limits: {
+        agentMaxTokens: 8192,
+        producerMaxTokens: 4096,
+        maxRepairs: 2,
+        truncationMaxTokens: 16384,
+        maxChaptersPerRun: 5,
+        maxEntitiesPerExpand: 6,
+        maxSuggestions: 4,
+        contextRecentChapters: 3,
+        contextSettingsChars: 8000,
+        contextMemoryChars: 5000,
+        contextSearchHits: 16,
+        contextEntities: 14,
+        contextHooks: 8,
+        requestTimeoutSecs: 300,
+        requestRetries: 2
+      },
       agents: {
         producer: { thinking: 'medium', systemPrompt: '' },
         producer_review: { thinking: 'medium', systemPrompt: '' },

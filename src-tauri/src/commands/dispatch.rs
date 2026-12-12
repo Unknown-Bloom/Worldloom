@@ -37,6 +37,23 @@ pub struct DispatchOutcome {
     pub navigate: String,
 }
 
+/// 把设置页的上限翻译成引擎参数。
+pub fn engine_limits(settings: &Settings) -> wl_engine::EngineLimits {
+    let limits = &settings.limits;
+    wl_engine::EngineLimits {
+        max_output_tokens: limits.agent_max_tokens,
+        max_repairs: limits.max_repairs,
+        max_tokens_ceiling: limits.truncation_max_tokens,
+        max_entities_per_expand: limits.max_entities_per_expand as usize,
+        context_recent: limits.context_recent_chapters as usize,
+        context_settings: limits.context_settings_chars as usize,
+        context_memory: limits.context_memory_chars as usize,
+        context_search_hits: limits.context_search_hits as usize,
+        context_entities: limits.context_entities as usize,
+        context_hooks: limits.context_hooks as usize,
+    }
+}
+
 fn kind_label(kind: &str) -> &'static str {
     match kind {
         "generate" => "写作组",
@@ -83,8 +100,9 @@ pub fn dispatch(
     mut suggestion: ProducerSuggestion,
     message: &str,
     autonomy_mode: Option<String>,
+    max_chapters: u32,
 ) -> Result<DispatchOutcome, AppError> {
-    let kind = delegate::normalize_suggestion(&mut suggestion, message);
+    let kind = delegate::normalize_suggestion_with(&mut suggestion, message, max_chapters);
     let assignee = if suggestion.assignee.trim().is_empty() {
         kind.assignee().to_string()
     } else {
@@ -98,7 +116,7 @@ pub fn dispatch(
                 .get("chapters")
                 .and_then(serde_json::Value::as_u64)
                 .unwrap_or(1)
-                .clamp(1, 5) as u32;
+                .max(1) as u32;
             let guidance = suggestion
                 .params
                 .get("guidance")
@@ -184,6 +202,9 @@ pub fn spawn_generation(
         .ok_or_else(|| AppError::not_found("世界"))?;
     let settings = Settings::load(&db)?;
     let provider = providers::build(&settings).map_err(AppError::bad_request)?;
+    // 章数上限由设置决定；委派层已经按同一个上限归一化过，这里只兜底。
+    let chapters = chapters.clamp(1, settings.limits.max_chapters_per_run.max(1));
+    let limits = engine_limits(&settings);
 
     let (job_id, cancel) = jobs.create("generate", &world_id);
     let job = job_id.clone();
@@ -238,6 +259,7 @@ pub fn spawn_generation(
                 guidance
             },
             producer_review: settings.generation.producer_review,
+            limits,
         };
         match wl_engine::run(deps, opts).await {
             Ok(_) => jobs.finish(&job),
@@ -270,6 +292,7 @@ pub fn spawn_expansion(
         .ok_or_else(|| AppError::not_found("世界"))?;
     let settings = Settings::load(&db)?;
     let provider = providers::build(&settings).map_err(AppError::bad_request)?;
+    let limits = engine_limits(&settings);
 
     let (job_id, cancel) = jobs.create("expand", &world_id);
     let job = job_id.clone();
@@ -303,6 +326,7 @@ pub fn spawn_expansion(
             wl_engine::ExpandOptions {
                 world_id,
                 instruction,
+                limits,
             },
         )
         .await;

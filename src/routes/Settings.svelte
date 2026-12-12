@@ -6,6 +6,7 @@
   import { toast } from '../lib/toast.svelte';
   import TopBar from '../lib/components/TopBar.svelte';
   import Icon from '../lib/components/Icon.svelte';
+  import BackupSheet from '../lib/components/BackupSheet.svelte';
 
   const providers: { value: ProviderKind; name: string; desc: string }[] = [
     { value: 'deepseek', name: 'DeepSeek', desc: '国内直连，deepseek-flash' },
@@ -50,6 +51,10 @@
   /** 已经等了几秒。按钮上要有数字在动，否则用户会以为点空了。 */
   let elapsed = $state(0);
   let ticker: ReturnType<typeof setInterval> | null = null;
+  let exportingAll = $state(false);
+  let exportOpen = $state(false);
+  let exportJson = $state('');
+  let exportName = $state('');
 
   type ProbeKey = 'models' | 'balance' | 'chat';
   type ProbeState = 'pending' | 'running' | 'ok' | 'warn' | 'fail' | 'skip';
@@ -296,8 +301,20 @@
     toast('演示数据未真实删除，刷新后复原');
   }
 
-  function exportData(): void {
-    toast('已导出 worldloom-backup.zip（演示）');
+  async function exportAll(): Promise<void> {
+    if (exportingAll) return;
+    exportingAll = true;
+    try {
+      const bundle = await invoke<unknown>('world_export_all');
+      exportJson = JSON.stringify(bundle, null, 2);
+      const stamp = new Date().toISOString().slice(0, 10);
+      exportName = `worldloom-backup-${stamp}.json`;
+      exportOpen = true;
+    } catch (error) {
+      toast(`导出失败：${errorText(error)}`, 'error');
+    } finally {
+      exportingAll = false;
+    }
   }
 </script>
 
@@ -406,11 +423,11 @@
       <div class="field-row">
         <div class="field">
           <label for="chapter-words">单章字数</label>
-          <input id="chapter-words" class="input mono" type="number" min="600" max="4000" step="100" bind:value={settings.generation.chapterWords} />
+          <input id="chapter-words" class="input mono" type="number" min="200" max="100000" step="100" bind:value={settings.generation.chapterWords} />
         </div>
         <div class="field">
           <label for="rewrite-limit">重写上限</label>
-          <input id="rewrite-limit" class="input mono" type="number" min="0" max="5" step="1" bind:value={settings.generation.rewriteLimit} />
+          <input id="rewrite-limit" class="input mono" type="number" min="0" max="50" step="1" bind:value={settings.generation.rewriteLimit} />
         </div>
       </div>
 
@@ -424,7 +441,7 @@
           class="range"
           type="range"
           min="0"
-          max="1.5"
+          max="2"
           step="0.05"
           bind:value={settings.generation.temperature}
         />
@@ -471,6 +488,233 @@
             <em>协作完成后、章节落库前，由产品经理独立审查方向与 canon；退回时 Writer 最多再改一次，仍不合格就不落库。</em>
           </span>
         </label>
+      </div>
+    </section>
+
+    <section class="block">
+      <div class="block-head">
+        <h2 class="section-title">上限与预算</h2>
+        <span class="hint">原先写死的上限，现在你说了算</span>
+      </div>
+      <p class="agent-note">
+        调高这些上限会消耗更多 token 与时间，但不会绕过模型自身的上下文/输出限制。
+        不差钱就往上调；只想先跑通就保持默认。
+      </p>
+
+      <div class="field-row">
+        <div class="field">
+          <label for="agent-max-tokens">写作链输出 token</label>
+          <input
+            id="agent-max-tokens"
+            class="input mono"
+            type="number"
+            min="512"
+            max="1048576"
+            step="512"
+            bind:value={settings.limits.agentMaxTokens}
+          />
+          <span class="hint">Showrunner / Actor / Writer / 稽核 / 重写 / 扩充。</span>
+        </div>
+        <div class="field">
+          <label for="producer-max-tokens">产品经理输出 token</label>
+          <input
+            id="producer-max-tokens"
+            class="input mono"
+            type="number"
+            min="256"
+            max="1048576"
+            step="256"
+            bind:value={settings.limits.producerMaxTokens}
+          />
+          <span class="hint">控制台对话单轮回复的上限。</span>
+        </div>
+      </div>
+
+      <div class="field-row">
+        <div class="field">
+          <label for="max-repairs">结构自愈次数</label>
+          <input
+            id="max-repairs"
+            class="input mono"
+            type="number"
+            min="0"
+            max="16"
+            step="1"
+            bind:value={settings.limits.maxRepairs}
+          />
+          <span class="hint">JSON 不合格时回灌重试几次；0 表示只请求一次。</span>
+        </div>
+        <div class="field">
+          <label for="truncation-max-tokens">截断后预算上限</label>
+          <input
+            id="truncation-max-tokens"
+            class="input mono"
+            type="number"
+            min="1024"
+            max="2097152"
+            step="1024"
+            bind:value={settings.limits.truncationMaxTokens}
+          />
+          <span class="hint">输出被截断时，最多把预算抬到多少 token 再试。</span>
+        </div>
+      </div>
+
+      <div class="field-row">
+        <div class="field">
+          <label for="max-chapters-per-run">单次连写章数</label>
+          <input
+            id="max-chapters-per-run"
+            class="input mono"
+            type="number"
+            min="1"
+            max="500"
+            step="1"
+            bind:value={settings.limits.maxChaptersPerRun}
+          />
+          <span class="hint">产品经理一次最多能派几章。</span>
+        </div>
+        <div class="field">
+          <label for="max-entities-per-expand">单次扩充实体数</label>
+          <input
+            id="max-entities-per-expand"
+            class="input mono"
+            type="number"
+            min="1"
+            max="500"
+            step="1"
+            bind:value={settings.limits.maxEntitiesPerExpand}
+          />
+          <span class="hint">Worldsmith 一次最多新增几个实体。</span>
+        </div>
+      </div>
+
+      <div class="field-row">
+        <div class="field">
+          <label for="max-suggestions">产品经理建议条数</label>
+          <input
+            id="max-suggestions"
+            class="input mono"
+            type="number"
+            min="1"
+            max="20"
+            step="1"
+            bind:value={settings.limits.maxSuggestions}
+          />
+          <span class="hint">每轮最多给几条可选下一步。</span>
+        </div>
+        <div class="field">
+          <label for="context-recent-chapters">上下文最近章数</label>
+          <input
+            id="context-recent-chapters"
+            class="input mono"
+            type="number"
+            min="0"
+            max="500"
+            step="1"
+            bind:value={settings.limits.contextRecentChapters}
+          />
+          <span class="hint">写作时带多少章前情摘要。</span>
+        </div>
+      </div>
+
+      <div class="field-row">
+        <div class="field">
+          <label for="context-settings-chars">设定上下文预算（字）</label>
+          <input
+            id="context-settings-chars"
+            class="input mono"
+            type="number"
+            min="1000"
+            max="10000000"
+            step="1000"
+            bind:value={settings.limits.contextSettingsChars}
+          />
+          <span class="hint">实体、事实、伏笔等设定最多注入多少字。</span>
+        </div>
+        <div class="field">
+          <label for="context-memory-chars">记忆上下文预算（字）</label>
+          <input
+            id="context-memory-chars"
+            class="input mono"
+            type="number"
+            min="1000"
+            max="10000000"
+            step="1000"
+            bind:value={settings.limits.contextMemoryChars}
+          />
+          <span class="hint">前情摘要与文风样本最多注入多少字。</span>
+        </div>
+      </div>
+
+      <div class="field-row triple">
+        <div class="field">
+          <label for="context-search-hits">检索候选数</label>
+          <input
+            id="context-search-hits"
+            class="input mono"
+            type="number"
+            min="1"
+            max="2000"
+            step="1"
+            bind:value={settings.limits.contextSearchHits}
+          />
+          <span class="hint">BM25 先取多少个候选。</span>
+        </div>
+        <div class="field">
+          <label for="context-entities">注入实体数</label>
+          <input
+            id="context-entities"
+            class="input mono"
+            type="number"
+            min="1"
+            max="2000"
+            step="1"
+            bind:value={settings.limits.contextEntities}
+          />
+          <span class="hint">最终进上下文的实体上限。</span>
+        </div>
+        <div class="field">
+          <label for="context-hooks">注入伏笔数</label>
+          <input
+            id="context-hooks"
+            class="input mono"
+            type="number"
+            min="1"
+            max="2000"
+            step="1"
+            bind:value={settings.limits.contextHooks}
+          />
+          <span class="hint">未收伏笔注入多少条。</span>
+        </div>
+      </div>
+
+      <div class="field-row">
+        <div class="field">
+          <label for="request-timeout">请求超时（秒）</label>
+          <input
+            id="request-timeout"
+            class="input mono"
+            type="number"
+            min="10"
+            max="7200"
+            step="10"
+            bind:value={settings.limits.requestTimeoutSecs}
+          />
+          <span class="hint">慢模型或极限思考时可以调高。</span>
+        </div>
+        <div class="field">
+          <label for="request-retries">网络重试次数</label>
+          <input
+            id="request-retries"
+            class="input mono"
+            type="number"
+            min="0"
+            max="20"
+            step="1"
+            bind:value={settings.limits.requestRetries}
+          />
+          <span class="hint">限流、超时、5xx 时自动重试几次。</span>
+        </div>
       </div>
     </section>
 
@@ -562,7 +806,7 @@
             class="input mono"
             type="number"
             min="512"
-            max="131072"
+            max="1048576"
             step="512"
             bind:value={settings.import.maxOutputTokens}
           />
@@ -574,7 +818,7 @@
             class="input mono"
             type="number"
             min="1"
-            max="10"
+            max="50"
             step="1"
             bind:value={settings.import.batchChapters}
           />
@@ -589,7 +833,7 @@
             class="input mono"
             type="number"
             min="5000"
-            max="2000000"
+            max="10000000"
             step="5000"
             bind:value={settings.import.maxSettingsChars}
           />
@@ -601,7 +845,7 @@
             class="input mono"
             type="number"
             min="1"
-            max="512"
+            max="4096"
             step="1"
             bind:value={settings.import.maxFileMb}
           />
@@ -615,9 +859,9 @@
             id="max-files"
             class="input mono"
             type="number"
-            min="10"
-            max="5000"
-            step="10"
+            min="1"
+            max="10000"
+            step="1"
             bind:value={settings.import.maxFiles}
           />
         </div>
@@ -628,7 +872,7 @@
             class="input mono"
             type="number"
             min="1"
-            max="50"
+            max="500"
             step="1"
             bind:value={settings.import.maxSplitFiles}
           />
@@ -697,7 +941,7 @@
 
       <div class="field">
         <label for="hook-overdue">伏笔超期阈值（章）</label>
-        <input id="hook-overdue" class="input mono" type="number" min="3" max="30" step="1" bind:value={settings.audit.hookOverdueThreshold} />
+        <input id="hook-overdue" class="input mono" type="number" min="1" max="500" step="1" bind:value={settings.audit.hookOverdueThreshold} />
         <span class="hint">状态为未启 / 推进中的伏笔，超过该章数未推进即标红。</span>
       </div>
     </section>
@@ -717,15 +961,16 @@
       </div>
 
       <div class="data-actions">
-        <button class="btn btn-sm" type="button" onclick={exportData}>
+        <button class="btn btn-sm" type="button" disabled={exportingAll} onclick={exportAll}>
           <Icon name="download" size={14} />
-          导出备份
+          {exportingAll ? '正在打包' : '导出全部世界'}
         </button>
         <button class="btn btn-sm btn-danger" type="button" onclick={clearAll}>
           <Icon name="trash" size={14} />
           {confirmingClear ? '再次点击确认清空' : '清空所有世界'}
         </button>
       </div>
+      <p class="hint">导入在世界书架「导入世界」；单座世界的导出在世界页。备份是 JSON，包含章节、设定、问题与对话。</p>
       <p class="hint danger-hint">清空不可撤销。三条铁律保证可回滚到快照，但快照本身也会被一并删除。</p>
     </section>
 
@@ -739,6 +984,14 @@
     <div class="about thread-knot">WORLDLOOM · v0.1</div>
   {/if}
 </div>
+
+<BackupSheet
+  open={exportOpen}
+  title="导出全部世界"
+  filename={exportName}
+  json={exportJson}
+  onclose={() => (exportOpen = false)}
+/>
 
 <style>
   .block {
@@ -952,6 +1205,10 @@
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 12px;
+  }
+
+  .field-row.triple {
+    grid-template-columns: repeat(3, 1fr);
   }
 
   .field-row .field {
